@@ -18,12 +18,14 @@ from app.core.http import (
 )
 from app.db.base import DatabaseFailure
 from app.documents.api import router as documents_router
+from app.documents.api import upload_router
 from app.knowledge.api import router as knowledge_router
 
 app = FastAPI()
 app.include_router(auth_router)
 app.include_router(knowledge_router)
 app.include_router(documents_router)
+app.include_router(upload_router)
 app.add_exception_handler(ApiError, handle_api_error)
 app.add_exception_handler(AuthUnavailable, handle_auth_unavailable)
 logger = logging.getLogger(__name__)

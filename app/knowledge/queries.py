@@ -12,11 +12,10 @@ def owned_bases(owner_id: UUID) -> Select[tuple[KnowledgeBaseModel]]:
 
 
 async def require_owned_base(
-    db: AsyncSession, owner_id: UUID, knowledge_base_id: UUID
+    db: AsyncSession, owner_id: UUID, knowledge_base_id: UUID, *, lock: bool = False
 ) -> KnowledgeBaseModel:
-    base = await db.scalar(
-        owned_bases(owner_id).where(KnowledgeBaseModel.id == knowledge_base_id)
-    )
+    query = owned_bases(owner_id).where(KnowledgeBaseModel.id == knowledge_base_id)
+    base = await db.scalar(query.with_for_update() if lock else query)
     if base is None:
         raise ApiError(404, "not_found", "Knowledge base not found")
     return base

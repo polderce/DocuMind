@@ -77,7 +77,7 @@ class ApiRoute(APIRoute):
                 return error_response(
                     request, ApiError(422, "validation_error", "Invalid request")
                 )
-            response.headers["Cache-Control"] = "no-store"
+            response.headers.setdefault("Cache-Control", "no-store")
             return response
 
         return route_handler

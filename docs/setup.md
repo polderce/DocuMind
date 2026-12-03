@@ -91,6 +91,24 @@ The historical `pg-container` on port `5433` retains its existing volume
 and databases. The Compose development database starts empty before Alembic
 applies the schema.
 
+### Private document files
+
+The API uses the development S3 endpoint, bucket, and access key from the
+table by default, with `DEV_S3_SECRET_KEY` from the existing infrastructure
+configuration. Use `S3_ENDPOINT`, `S3_BUCKET`, and `S3_ACCESS_KEY_ID` to
+configure a different dedicated private, unversioned bucket. Keep the bucket
+paired with its PostgreSQL database and reserve the `documents/` prefix for
+DocuMind. `MAX_UPLOAD_BYTES` defaults to 25 MiB. The request limit also allows
+64 KiB for multipart overhead.
+
+Run one upload reconciliation pass with
+`uv run --locked python -m app.documents.reconcile` using the same environment
+as the API. The pass retries cleanup of unaccepted records older than five
+minutes and removes unreferenced objects under the managed prefix. Run it
+periodically to catch late writes from earlier attempts. A nonzero exit
+signals that another pass is needed after recovery. Accepted pending work
+remains in PostgreSQL for the consumer.
+
 ### API diagnostics
 
 The API generates an `X-Request-ID` for each handled request and includes it

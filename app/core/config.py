@@ -6,9 +6,17 @@ from pydantic import Field, SecretStr, ValidationError, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 
+UploadLimit = Annotated[int, Field(gt=0, le=2_147_483_647)]
+DEFAULT_MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+
 
 class Settings(BaseSettings):
     DATABASE_URL: str
+    MAX_UPLOAD_BYTES: UploadLimit = DEFAULT_MAX_UPLOAD_BYTES
+    S3_ENDPOINT: str = "http://127.0.0.1:8333"
+    S3_BUCKET: str = "documind-dev"
+    S3_ACCESS_KEY_ID: str = "documind-dev"
+    DEV_S3_SECRET_KEY: SecretStr | None = None
 
     model_config = SettingsConfigDict(
         env_file=(".env", ".env.infra"), env_file_encoding="utf-8", extra="ignore"
@@ -19,6 +27,7 @@ TestSecret = Annotated[SecretStr, Field(min_length=32, max_length=64)]
 
 
 class IsolatedTestSettings(BaseSettings):
+    MAX_UPLOAD_BYTES: UploadLimit = DEFAULT_MAX_UPLOAD_BYTES
     TEST_POSTGRES_TARGET: Literal["127.0.0.1:5434/documind_test"]
     TEST_POSTGRES_PASSWORD: TestSecret
     TEST_REDIS_ENDPOINT: Literal["127.0.0.1:6380"]

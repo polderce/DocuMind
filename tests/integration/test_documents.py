@@ -22,7 +22,7 @@ async def create_base(client, headers) -> UUID:
 def document_fields() -> dict[str, str | int]:
     return {
         "filename": "sample.txt",
-        "storage_path": f"smoke-tests/{uuid4()}.txt",
+        "object_key": f"smoke-tests/{uuid4()}.txt",
         "content_type": "text/plain",
         "file_size": 14,
     }
@@ -44,6 +44,7 @@ async def test_documents_are_visible_through_owned_knowledge_bases(
         DocumentModel(
             knowledge_base_id=base,
             created_at=created_at,
+            accepted_at=created_at,
             status=state,
             error_message="private processing details",
             **document_fields(),
