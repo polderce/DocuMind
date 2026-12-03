@@ -543,3 +543,43 @@ remain open. The follow-up cue requires one prior citation that is retrieved
 again and fits in the prompt. This comparison covers one conversational pair
 and one run of the original set, with the prompt and schema changes enabled
 together.
+
+# RAG-005 backend readiness gate
+
+Verified on 2026-12-03 on macOS 27.2.1 (arm64), Docker Engine 29.9.2, and
+Docker Compose 5.6.1. All four [NFR-006 conditions](requirements.md#5-non-functional-requirements-and-implementation-constraints)
+passed. There are no remaining backend readiness blockers.
+
+| Condition | Result | Evidence |
+|---|---|---|
+| Approved backend API contracts | PASS | [CORE-001 approval and v0.2.0 contracts](api-contracts.md) cover authentication, ownership, uploads, scope, conversations, and references. The smoke requests used these contracts. |
+| Mandatory quality checks | PASS | One local run of [the canonical gate](../scripts/check-backend.sh) exited 0. Ruff lint and format passed, with 24 unit and 86 integration tests passing. The existing [Backend CI workflow](../.github/workflows/backend.yml) uses the same command with isolated services and AI doubles. No new hosted CI run was triggered. |
+| User data isolation | PASS | The existing integration suites passed for ownership across resources, retrieval, generation, history, citations, and deletion. The smoke run independently confirmed a second account received 404 for the owner's resources and no search hits in its own collection. The canonical gate verified its dedicated PostgreSQL, Redis, and S3 identities before fixture setup and migrations. |
+| Reproducible Docker Compose startup | PASS | The [backend overlay](../compose.backend.yaml) passed `docker compose config --quiet`; `docker compose build migrate` built the shared locked image. A fresh isolated project passed `up -d --no-build --wait`. PostgreSQL, Redis, S3, and the API became healthy, migration exited 0 at revision `3b6c1a9e72d4`, and the dispatcher and Celery worker processed the upload. See [startup](setup.md#containerized-backend-on-macos). |
+
+## Isolated smoke and native AI connectivity
+
+The Compose smoke used a fresh project, dedicated credentials and volumes,
+and an internal network with no published ports. Its temporary HTTP AI double
+provided one deterministic 1,024-dimensional embedding and a cited answer.
+Two synthetic accounts registered and signed in. The owner created a knowledge
+base and uploaded a TXT file. The API returned `202 pending`, the dispatcher
+published the task through Redis, and the Celery log recorded success as the
+document reached `completed`. Scoped retrieval returned the uploaded
+passage. A conversation returned a cited answer, and resolving the citation
+returned the live passage. After a successful authorized deletion, download
+returned 404 and search returned no hits. The saved answer retained its quote
+and citation metadata, with `available=false` and null live source text.
+The disposable smoke and canonical test services were stopped. Development
+data was untouched.
+
+The separate real-AI check confirmed Bionic listened on macOS
+`127.0.0.1:1235`. Both approved model IDs were returned by `GET /v1/models`
+from macOS and from the backend image at `host.docker.internal:1235`. Native
+adapter calls on synthetic input returned a nonzero 1,024-dimensional
+embedding and the expected generation response. Both models were unloaded
+after their respective checks.
+
+This gate uses the existing DOC-005 and RAG-004/RAG-004.1 evaluation evidence
+for search performance and model quality. It adds a startup and workflow
+check without rerunning the benchmark or the model-quality evaluation.

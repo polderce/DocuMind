@@ -91,6 +91,56 @@ The historical `pg-container` on port `5433` retains its existing volume
 and databases. The Compose development database starts empty before Alembic
 applies the schema.
 
+### Containerized backend on macOS
+
+Run Bionic as described in [Local AI](#local-ai). Use the existing
+`.env.infra` with independently generated hexadecimal infrastructure
+passwords. Supply a stable, private `AUTH_JWT_SECRET` in the shell
+environment or in `.env.infra`. Generate at least 32 random bytes and
+encode them as at least 64 hexadecimal characters. Keep that value across
+API restarts so existing access tokens remain usable.
+
+The backend overlay runs Alembic against the database of the selected
+Compose project. Use the development project only after obtaining approval
+to migrate its database. Stop any native API, dispatcher, and worker
+processes before switching that project to the containerized backend.
+
+```sh
+backend_compose() {
+  docker compose -p documind-dev --env-file .env.infra \
+    -f compose.yaml -f compose.backend.yaml "$@"
+}
+backend_compose build migrate
+backend_compose up -d --no-build --wait --wait-timeout 120
+backend_compose ps -a
+curl --fail http://127.0.0.1:8000/
+```
+
+The four backend services share one image with Python 3.14 and the locked
+runtime dependencies. The migration service waits for PostgreSQL and
+should exit with status 0. FastAPI, the Celery worker, and the dispatcher
+start after migration succeeds and Redis and S3 are healthy. The API binds
+to host loopback on port 8000, and its health check probes PostgreSQL.
+Inspect startup failures with `backend_compose logs migrate api worker dispatch`.
+Container inference reaches Bionic through
+`http://host.docker.internal:1235/v1`. The API health check leaves inference
+idle.
+
+To check container-to-host connectivity from the backend image while Bionic
+is running on macOS loopback:
+
+```sh
+backend_compose exec -T api python -c \
+  'import httpx; r = httpx.get("http://host.docker.internal:1235/v1/models", timeout=5, trust_env=False); r.raise_for_status(); print([m["id"] for m in r.json()["data"]])'
+```
+
+Use `backend_compose stop` to stop the stack and retain its data. For an
+isolated container smoke run, select a fresh Compose project and fresh
+credentials, disable host port publishing with a temporary overlay, and
+use a project-local AI mock. Confirm the new project's network and volumes
+before migrations. Keep the canonical integration checks on the separate
+`documind-test` stack described below.
+
 ### Private document files
 
 The API uses the development S3 endpoint, bucket, and access key from the
@@ -111,9 +161,9 @@ remains in PostgreSQL for the dispatcher.
 
 ### Document dispatcher and worker
 
-After applying revision `5c8ae2c8ce14` to an approved database, start Redis
-and run these commands in separate terminals with the application's database
-and broker settings.
+For native development, apply migrations to an approved database, start
+Redis, and run these commands in separate terminals with the application's
+database and broker settings.
 
 ```sh
 uv run --locked python -m app.documents.dispatch
@@ -121,12 +171,10 @@ uv run --locked python -m app.documents.worker
 ```
 
 Native development uses `DEV_REDIS_PASSWORD` from the existing infrastructure
-configuration for Redis at `127.0.0.1:6379/0`. In containers, run the same
-modules as separate processes with Python 3.14 and the locked dependencies.
-On the development Compose network, configure `DATABASE_URL` using
-`postgres:5432` and `REDIS_BROKER_URL` using `redis:6379/0`. Supply the
-credentials through the process environment and percent-encode them in URLs.
-Test mode uses the dedicated test settings and verifies service identity.
+configuration for Redis at `127.0.0.1:6379/0`. The
+[backend overlay](#containerized-backend-on-macos) runs the same modules
+with Compose service addresses and hexadecimal credentials. Test mode uses
+the dedicated test settings and verifies service identity.
 
 The dispatcher polls every two seconds for accepted documents whose next
 action is due. PostgreSQL retains the pending record across publication
@@ -147,8 +195,8 @@ Broker publication failures do not spend a processing attempt.
 
 Claim and completion both check acceptance and document and knowledge base
 deletion markers under the same lock order as deletion. Completion also
-checks the attempt number and lease. The DOC-002 processor completes a
-deterministic stub and creates no processing artifacts.
+checks the attempt number and lease. The processor extracts and chunks text,
+then stores the passages and their embeddings for retrieval.
 
 Use SIGTERM to stop the dispatcher and worker. If a worker exits during
 processing, keep the dispatcher running and restart the worker. Before

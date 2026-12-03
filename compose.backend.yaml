@@ -1,0 +1,51 @@
+x-backend: &backend
+  image: documind-backend:local
+  build: .
+  environment: &backend-environment
+    DOCUMIND_ENV: development
+    DATABASE_URL: postgresql+asyncpg://documind_dev:${DEV_POSTGRES_PASSWORD:?Set DEV_POSTGRES_PASSWORD}@postgres:5432/documind
+    REDIS_BROKER_URL: redis://:${DEV_REDIS_PASSWORD:?Set DEV_REDIS_PASSWORD}@redis:6379/0
+    S3_ENDPOINT: http://s3:8333
+    DEV_S3_SECRET_KEY: ${DEV_S3_SECRET_KEY:?Set DEV_S3_SECRET_KEY}
+    AI_BASE_URL: http://host.docker.internal:1235/v1
+
+x-runtime-dependencies: &runtime-dependencies
+  migrate:
+    condition: service_completed_successfully
+  redis:
+    condition: service_healthy
+  s3:
+    condition: service_healthy
+
+services:
+  migrate:
+    <<: *backend
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *backend
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      <<: *backend-environment
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:?Set AUTH_JWT_SECRET}
+    depends_on: *runtime-dependencies
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/', timeout=2).close()"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  worker:
+    <<: *backend
+    command: ["python", "-m", "app.documents.worker"]
+    depends_on: *runtime-dependencies
+
+  dispatch:
+    <<: *backend
+    command: ["python", "-m", "app.documents.dispatch"]
+    depends_on: *runtime-dependencies
