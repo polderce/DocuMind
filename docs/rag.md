@@ -1,11 +1,11 @@
 # Internal RAG contract
 
 The pipeline exposes `app.rag.service.answer_question(db, owner_id, request, *,
-embedder, llm, previous_questions=())`. The caller supplies the authenticated owner ID, a validated
+embedder, llm, history_terms=frozenset())`. The caller supplies the authenticated owner ID, a validated
 `SearchRequest` with the question, scope and retrieval limit, and the existing
 embedding and generation providers. The pipeline reads using PostgreSQL's
-default READ COMMITTED isolation. RAG-002 supplies optional previous questions
-from the authenticated conversation and owns turn persistence.
+default READ COMMITTED isolation. The conversation service supplies optional
+terms from authenticated history and owns turn persistence.
 
 The service validates the scope before embedding the question. It uses exact,
 ranked retrieval over the owner's accepted, completed documents in the selected
@@ -38,18 +38,21 @@ prevents text from introducing literal Qwen chat control tokens.
 For a conversation, rank up to 12 recent successful user questions by shared
 terms with the current question, using recency to break ties. Select at most
 three. For a follow-up with a reference cue and no overlap, use the most recent
-question. The embedding uses the current question, with one call and no model
-reformulation. Assistant replies and historical citations stay in stored history.
-The prompt adds whole previous questions as separate untrusted context after
-allocating space to current passages. This field uses at most 512 serialized
-bytes within the 3520-byte prompt budget. Only current passages can provide
-evidence and citation labels.
+question. Use terms from the selected questions to prioritize the currently
+eligible hits before prompt assembly. Ignore terms already in the current
+question, common stop words, and follow-up cues. Preserve vector order for
+equal term overlap. The embedding uses the current question, with one call
+and no model reformulation. Only the current question and retrieved passages
+enter the prompt, so historical messages and quotations cannot provide
+evidence or citation labels.
 
 Question submission uses a PostgreSQL conversation row lock across retrieval,
 generation, and both message inserts. History reads can continue during
 generation. The service rechecks the selected target before persisting the turn.
-Citation snapshots are independent of live resources. Availability indicators
-and reference resolution are handled in RAG-003.
+Citation snapshots are independent of live resources. History responses
+calculate availability from the current source rows in one query per page.
+Reference resolution requires a citation in the specified owned message and
+reads live chunk text using the same scope and eligibility filters as retrieval.
 
 ## Results and consistency
 
@@ -67,11 +70,14 @@ and reference resolution are handled in RAG-003.
   Scope errors preserve the existing retrieval behavior. Database failures
   propagate to the caller's existing database error handling.
 
-Before returning an answer, the service checks all prompt chunk IDs in one
-fresh SQL statement using the same scope, ownership and eligibility rules.
-If any ID is missing, it discards the entire answer, including when the missing
-chunk was uncited. The consistency point is the final statement's snapshot.
-Changes committed after that snapshot may affect subsequent reads.
+After generation, the service checks every prompt source, including uncited
+passages. It takes shared row locks on their bases and documents in that
+order, then rechecks eligibility in a fresh statement. If a source is now
+ineligible, it discards the entire answer. Locks for a cited turn stay held
+through commit, so deletion either takes effect first and invalidates the
+evidence, or follows turn persistence. Source availability may change again
+between commit and client receipt. Subsequent history and resolution requests
+use their own current database snapshots.
 
 The automated checks cover prompt boundaries, citation provenance and eligibility
 with deterministic AI doubles. Semantic support for the answer and model

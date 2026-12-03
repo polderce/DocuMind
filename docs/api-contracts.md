@@ -36,6 +36,7 @@ resource returns `404`. Refresh and logout authenticate with the refresh token.
 | `POST /conversations` | `{scope}` | `201 Conversation` | `404 not_found`, `409 deletion_in_progress` |
 | `GET /conversations` | `limit`, `offset` | `200 Conversation[]` | Common errors |
 | `GET /conversations/{id}/messages` | `limit`, `offset` | `200 ConversationHistory` | `404 not_found` |
+| `GET /conversations/{id}/messages/{message_id}/citations/{chunk_id}` | — | `200 {available, text}` | `404 not_found` |
 | `POST /conversations/{id}/questions` | `{query}` | `201 {question, answer}` | `404 not_found`, `409 scope_unavailable`, `409 deletion_in_progress`, `409 turn_in_progress`, `422 validation_error`, `502 invalid_rag_response`, `503 rag_unavailable` |
 
 ### Schemas and errors
@@ -102,7 +103,7 @@ similarity, from 0 to 2 with smaller values meaning closer matches.
 Sort by ascending distance, then ascending chunk UUID, before applying
 the result limit. Retrieval responses use `Cache-Control: no-store`.
 
-### Persistent conversations (RAG-002)
+### Persistent conversations and historical references (RAG-002, RAG-003)
 
 - All routes require the access bearer token and return `Cache-Control: no-store`.
   Lists contain only the caller's conversations. A foreign or absent
@@ -126,12 +127,28 @@ the result limit. Retrieval responses use `Cache-Control: no-store`.
   contains null text and an empty citation list. A citation stores
   `chunk_id`, `document_id`, `knowledge_base_id`, `filename`, `page_number`,
   `start_offset`, `end_offset`, and `quote` as recorded at answer time.
+  Message responses also include a boolean `available` on each citation.
+  It reflects whether the recorded chunk, document, and base still match a
+  live source eligible for the owner and the conversation's fixed scope.
+  A deletion marker, a missing source or chunk, or a non-completed document
+  makes the citation unavailable. The stored quote and metadata stay visible.
+- The citation route verifies conversation ownership, message membership and
+  that the message cited the supplied chunk. A foreign or absent conversation,
+  message or citation returns `404 not_found`. An available reference returns
+  `{"available":true,"text":"..."}` with the current chunk text. An unavailable
+  reference returns `{"available":false,"text":null}`. To find the historical
+  quote and locator metadata, read the stored message. Original file downloads
+  use the separately authorized document content route.
 - Each successful request stores the two messages atomically, including
   results with insufficient evidence. Validation, provider failure, malformed
   generation, and scope errors leave the history unchanged. One turn at a
   time can write to a conversation. An overlapping submission receives
   `409 turn_in_progress`. POST has no idempotency key. After a lost response,
   inspect history before retrying.
+- If any passage used to construct the prompt becomes ineligible during
+  generation, discard the generated text and citations. Save an
+  `insufficient_evidence` turn if the conversation scope is still active.
+  A successful cited turn reflects source availability at its commit.
 
 ## Authentication and ownership
 

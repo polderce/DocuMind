@@ -13,15 +13,17 @@ from app.conversations.schemas import (
     Conversation,
     ConversationCreate,
     ConversationHistory,
-    Message,
     QuestionRequest,
+    ReferenceResolution,
     Turn,
 )
 from app.conversations.service import (
     conversation_view,
     create_conversation,
+    message_views,
     owned_conversations,
     require_conversation,
+    resolve_reference,
     submit_question,
 )
 from app.core.http import (
@@ -83,10 +85,22 @@ async def history(
         .limit(limit)
         .offset(offset)
     )
+    conversation = conversation_view(row)
     return ConversationHistory(
-        **conversation_view(row).model_dump(),
-        messages=[Message.model_validate(message) for message in messages],
+        **conversation.model_dump(),
+        messages=await message_views(db, user.id, conversation.scope, messages.all()),
     )
+
+
+@router.get("/{conversation_id}/messages/{message_id}/citations/{chunk_id}")
+async def citation_content(
+    conversation_id: UUID,
+    message_id: UUID,
+    chunk_id: UUID,
+    user: CurrentUser,
+    db: DatabaseSession,
+) -> ReferenceResolution:
+    return await resolve_reference(db, user.id, conversation_id, message_id, chunk_id)
 
 
 @router.post(

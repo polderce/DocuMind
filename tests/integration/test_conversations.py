@@ -1,8 +1,9 @@
 import asyncio
 import json
 from datetime import UTC, datetime
+from io import BytesIO
 from unittest.mock import AsyncMock, Mock
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from alembic import command
@@ -68,6 +69,11 @@ def last_prompt(generate):
     return json.loads(prompt[len(INSTRUCTIONS) :])
 
 
+def reference_path(path, answer):
+    (citation,) = answer["citations"]
+    return f"{path}/messages/{answer['id']}/citations/{citation['chunk_id']}"
+
+
 async def seed_document(base_id, passage, *, status="completed"):
     from app.documents.uploads import document_session
     from app.models import DocumentModel
@@ -114,6 +120,7 @@ async def test_fixed_scope_and_persisted_history(ownership_client, corpus, ai, k
     assert citation["chunk_id"] == str(blue.id)
     assert citation["document_id"] == str(blue.document_id)
     assert citation["quote"] == BLUE
+    assert citation["available"] is True
     passages = {p["text"] for p in last_prompt(ai[1])["passages"]}
     assert (
         passages
@@ -177,7 +184,7 @@ async def test_followup_recomputes_eligibility_and_excludes_old_quotes(
     ).status_code == 201
     assert (await ask(client, owner, path, unrelated)).status_code == 201
     ai[1].return_value = answer_with("S1")
-    previous = "What color is the cabinet?"
+    previous = f'What color is the cabinet? "{BLUE}"'
     first = await ask(client, owner, path, previous)
     assert first.status_code == 201
     assert "silver" not in str(last_prompt(ai[1])["passages"])
@@ -187,26 +194,33 @@ async def test_followup_recomputes_eligibility_and_excludes_old_quotes(
     ).status_code == 204
     async with document_session() as db:
         doc = await db.get(DocumentModel, new_doc)
-        await add_chunk(db, doc, 1, 0, passage="The cabinet is silver.")
+        await add_chunk(db, doc, -1, 0, passage="The cabinet is silver.")
         doc.status = "completed"
         await db.commit()
 
     ai[1].return_value = json.dumps(
         {"status": "answered", "answer": "Silver.", "citations": ["S1"]}
     )
-    response = await ask(client, owner, path, "And the cabinet finish?")
+    response = await ask(client, owner, path, "And its finish?")
     assert response.status_code == 201
     prompt = last_prompt(ai[1])
-    assert prompt["previous_questions"] == [previous]
+    assert prompt["passages"][0]["text"] == "The cabinet is silver."
+    assert "previous_questions" not in prompt
     assert BLUE not in str(prompt)
     assert response.json()["answer"]["citations"][0]["document_id"] == str(new_doc)
-    assert (await history(client, owner, path))["messages"][3] == first.json()["answer"]
+    historical = first.json()["answer"]
+    historical["citations"][0]["available"] = False
+    assert (await history(client, owner, path))["messages"][3] == historical
 
 
 @pytest.mark.parametrize("kind", ["document", "knowledge_base"])
 async def test_deleted_scope_rejects_questions_and_retains_history(
     ownership_client, corpus, ai, kind
 ):
+    from app.documents.storage import StorageError, get_storage
+    from app.documents.uploads import document_session
+    from app.models import DocumentChunkModel, DocumentModel
+
     client, (owner, other) = ownership_client
     _, base, (blue, _, _) = corpus
     scope = (
@@ -217,16 +231,209 @@ async def test_deleted_scope_rejects_questions_and_retains_history(
     path = await create(client, owner, scope)
     assert (await ask(client, owner, path)).status_code == 201
     before = await history(client, owner, path)
+    reference = reference_path(path, before["messages"][1])
+    resolved = await client.get(reference, headers=owner)
+    assert resolved.status_code == 200
+    assert resolved.headers["Cache-Control"] == "no-store"
+    assert resolved.json() == {"available": True, "text": BLUE}
+    assert_error(await client.get(reference, headers=other), 404, "not_found")
+    assert_error(
+        await client.get(reference.rsplit("/", 1)[0] + f"/{uuid4()}", headers=owner),
+        404,
+        "not_found",
+    )
+    another = await create(client, owner, scope)
+    assert_error(
+        await client.get(reference.replace(path, another), headers=owner),
+        404,
+        "not_found",
+    )
+    async with document_session() as db:
+        document = await db.get(DocumentModel, blue.document_id)
+        key = document.object_key
+    storage = get_storage()
+    payload = BLUE.encode()
+    await storage.put(key, BytesIO(payload), len(payload), "text/plain")
     target = (
         f"/documents/{blue.document_id}"
         if kind == "document"
         else f"/knowledge-bases/{base}?confirm=true"
     )
-    assert (await client.delete(target, headers=owner)).status_code == 204
+    try:
+        assert (await client.delete(target, headers=owner)).status_code == 204
+        with pytest.raises(StorageError):
+            await storage.open(key)
+    finally:
+        await storage.delete(key)
+    async with document_session() as db:
+        assert await db.get(DocumentModel, blue.document_id) is None
+        assert await db.get(DocumentChunkModel, blue.id) is None
     assert_error(await ask(client, owner, path), 409, "scope_unavailable")
     ai[0].assert_awaited_once()
+    before["messages"][1]["citations"][0]["available"] = False
     assert await history(client, owner, path) == before
+    assert (await client.get(reference, headers=owner)).json() == {
+        "available": False,
+        "text": None,
+    }
+    assert_error(await client.get(reference, headers=other), 404, "not_found")
     assert_error(await client.get(path + "/messages", headers=other), 404, "not_found")
+
+
+async def test_reference_availability_follows_current_processing_state(
+    ownership_client, corpus, ai
+):
+    from app.documents.uploads import document_session
+    from app.models import DocumentModel
+
+    client, (owner, _) = ownership_client
+    _, _, (blue, _, _) = corpus
+    path = await create(client, owner)
+    turn = await ask(client, owner, path)
+    assert turn.status_code == 201
+    answer = turn.json()["answer"]
+    reference = reference_path(path, answer)
+    for status in ("pending", "completed"):
+        async with document_session() as db:
+            doc = await db.get(DocumentModel, blue.document_id)
+            doc.status = status
+            await db.commit()
+        available = status == "completed"
+        resolved = await client.get(reference, headers=owner)
+        assert resolved.status_code == 200
+        assert resolved.json() == {
+            "available": available,
+            "text": BLUE if available else None,
+        }
+        answer["citations"][0]["available"] = available
+        assert (await history(client, owner, path))["messages"][1] == answer
+
+
+@pytest.mark.parametrize("kind", ["document", "knowledge_base"])
+async def test_generation_overlapping_partial_deletion_and_retry(
+    ownership_client, corpus, ai, monkeypatch, kind
+):
+    from app.documents.storage import StorageError, get_storage
+
+    client, (owner, other) = ownership_client
+    _, base, (blue, _, _) = corpus
+    path = await create(client, owner)
+    original = await ask(client, owner, path)
+    assert original.status_code == 201
+    turn = original.json()
+    reference = reference_path(path, turn["answer"])
+    target = (
+        f"/documents/{blue.document_id}"
+        if kind == "document"
+        else f"/knowledge-bases/{base}?confirm=true"
+    )
+    generating, cleanup = asyncio.Event(), asyncio.Event()
+    finish_generation, finish_cleanup = asyncio.Event(), asyncio.Event()
+
+    async def generate(prompt):
+        assert BLUE in prompt
+        generating.set()
+        await finish_generation.wait()
+        return answer_with("S1")
+
+    storage = get_storage()
+    delete_object = storage.delete
+
+    async def fail_cleanup(key):
+        await delete_object(key)
+        cleanup.set()
+        await finish_cleanup.wait()
+        raise StorageError("Injected cleanup failure")
+
+    async def assert_unavailable():
+        resolved = await client.get(reference, headers=owner)
+        assert resolved.status_code == 200
+        assert resolved.json() == {"available": False, "text": None}
+        assert_error(await client.get(reference, headers=other), 404, "not_found")
+        previous = (await history(client, owner, path))["messages"][:2]
+        assert previous == [turn["question"], turn["answer"]]
+
+    ai[1].side_effect = generate
+    turn["answer"]["citations"][0]["available"] = False
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "delete", fail_cleanup)
+        async with asyncio.TaskGroup() as group:
+            question = group.create_task(ask(client, owner, path))
+            try:
+                await asyncio.wait_for(generating.wait(), 10)
+                deletion = group.create_task(client.delete(target, headers=owner))
+                await asyncio.wait_for(cleanup.wait(), 10)
+                await assert_unavailable()
+                finish_generation.set()
+                discarded = await asyncio.wait_for(question, 10)
+                assert discarded.status_code == 201
+                assert discarded.json()["answer"]["status"] == "insufficient_evidence"
+                assert discarded.json()["answer"]["citations"] == []
+            finally:
+                finish_generation.set()
+                finish_cleanup.set()
+        assert_error(deletion.result(), 503, "deletion_incomplete")
+
+    await assert_unavailable()
+    ai[1].reset_mock(side_effect=True)
+    ai[1].return_value = '{"status":"insufficient_evidence"}'
+    assert (await ask(client, owner, path)).status_code == 201
+    if kind == "document":
+        assert BLUE not in str(last_prompt(ai[1]))
+    else:
+        ai[1].assert_not_awaited()
+    assert (await client.delete(target, headers=owner)).status_code == 204
+    await assert_unavailable()
+
+
+async def test_deletion_waits_for_a_validated_turn_to_commit(
+    ownership_client, corpus, ai, monkeypatch
+):
+    from app import deletion
+    from app.conversations import service
+
+    client, (owner, _) = ownership_client
+    _, _, (blue, _, _) = corpus
+    path = await create(client, owner)
+    target = f"/documents/{blue.document_id}"
+    validated, deleting, commit = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    message_views = service.message_views
+    require_owned_base = deletion.require_owned_base
+
+    async def pause_before_commit(*args):
+        views = await message_views(*args)
+        validated.set()
+        await commit.wait()
+        return views
+
+    async def observe_delete_lock(*args, **kwargs):
+        deleting.set()
+        return await require_owned_base(*args, **kwargs)
+
+    monkeypatch.setattr(service, "message_views", pause_before_commit)
+    monkeypatch.setattr(deletion, "require_owned_base", observe_delete_lock)
+    async with asyncio.TaskGroup() as group:
+        question = group.create_task(ask(client, owner, path))
+        try:
+            await asyncio.wait_for(validated.wait(), 10)
+            removal = group.create_task(client.delete(target, headers=owner))
+            await asyncio.wait_for(deleting.wait(), 10)
+            done, _ = await asyncio.wait({removal}, timeout=0.1)
+            assert not done
+            assert (await client.get(target, headers=owner)).json()[
+                "deletion_state"
+            ] == "active"
+        finally:
+            commit.set()
+
+    assert question.result().status_code == 201
+    answer = question.result().json()["answer"]
+    assert answer["citations"][0]["available"] is True
+    assert removal.result().status_code == 204
+    resolved = await client.get(reference_path(path, answer), headers=owner)
+    assert resolved.json() == {"available": False, "text": None}
+    answer["citations"][0]["available"] = False
+    assert (await history(client, owner, path))["messages"][1] == answer
 
 
 async def test_concurrent_turn_conflicts_without_partial_history(

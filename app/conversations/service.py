@@ -1,4 +1,6 @@
 import re
+from collections.abc import Sequence
+from dataclasses import asdict
 from uuid import UUID
 
 from pydantic import TypeAdapter
@@ -7,7 +9,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.providers import EmbeddingProvider, LLMProvider
 from app.conversations.models import ConversationModel, MessageModel
-from app.conversations.schemas import Conversation, Message, Turn
+from app.conversations.schemas import (
+    Conversation,
+    HistoricalCitation,
+    Message,
+    ReferenceResolution,
+    Turn,
+)
 from app.core.http import ApiError
 from app.rag.prompt import QuestionBudgetExceeded
 from app.rag.service import (
@@ -17,7 +25,11 @@ from app.rag.service import (
     RagProviderError,
     answer_question,
 )
-from app.retrieval.queries import require_active_scope
+from app.retrieval.queries import (
+    available_sources,
+    require_active_scope,
+    resolve_source,
+)
 from app.retrieval.schemas import (
     CollectionScope,
     DocumentScope,
@@ -144,6 +156,58 @@ def select_history(query: str, questions: list[str]) -> tuple[str, ...]:
     return tuple(question for _, question in ranked[:HISTORY_LIMIT])
 
 
+async def message_views(
+    db: AsyncSession,
+    owner_id: UUID,
+    scope: SearchScope,
+    rows: Sequence[MessageModel],
+) -> list[Message]:
+    citations = [_citations.validate_python(row.citations) for row in rows]
+    available = await available_sources(
+        db, owner_id, scope, {item.source_key for items in citations for item in items}
+    )
+    return [
+        Message(
+            id=row.id,
+            position=row.position,
+            role=row.role,
+            status=row.status,
+            text=row.text,
+            created_at=row.created_at,
+            citations=[
+                HistoricalCitation(
+                    **asdict(item), available=item.source_key in available
+                )
+                for item in items
+            ],
+        )
+        for row, items in zip(rows, citations, strict=True)
+    ]
+
+
+async def resolve_reference(
+    db: AsyncSession,
+    owner_id: UUID,
+    conversation_id: UUID,
+    message_id: UUID,
+    chunk_id: UUID,
+) -> ReferenceResolution:
+    conversation = await require_conversation(db, owner_id, conversation_id)
+    stored = await db.scalar(
+        select(MessageModel.citations).where(
+            MessageModel.conversation_id == conversation.id,
+            MessageModel.id == message_id,
+        )
+    )
+    for citation in _citations.validate_python(stored or []):
+        if citation.chunk_id == chunk_id:
+            passage = await resolve_source(
+                db, owner_id, conversation_view(conversation).scope, citation.source_key
+            )
+            return ReferenceResolution(available=passage is not None, text=passage)
+    raise ApiError(404, "not_found", "Reference not found")
+
+
 async def submit_question(
     db: AsyncSession,
     owner_id: UUID,
@@ -171,6 +235,12 @@ async def submit_question(
     previous_questions = select_history(
         query, [entry.text for entry in recent if entry.text is not None]
     )
+    history_terms = (
+        set(re.findall(r"[^\W_]+", " ".join(previous_questions).casefold()))
+        - set(re.findall(r"[^\W_]+", query.casefold()))
+        - _STOP_WORDS
+        - _FOLLOW_UP
+    )
 
     try:
         result = await answer_question(
@@ -179,7 +249,7 @@ async def submit_question(
             SearchRequest(scope=scope, query=query),
             embedder=embedder,
             llm=llm,
-            previous_questions=previous_questions,
+            history_terms=frozenset(history_terms),
         )
         # Recheck the target even when retrieval found insufficient evidence.
         await require_active_scope(db, owner_id, scope)
@@ -217,8 +287,8 @@ async def submit_question(
     )
     db.add_all((question, answer))
     await db.flush()
-    turn = Turn(
-        question=Message.model_validate(question), answer=Message.model_validate(answer)
+    question_view, answer_view = await message_views(
+        db, owner_id, scope, (question, answer)
     )
     await db.commit()
-    return turn
+    return Turn(question=question_view, answer=answer_view)

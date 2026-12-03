@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import Float, Select, bindparam
+from sqlalchemy import Float, Select, bindparam, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.http import ApiError
@@ -15,6 +15,8 @@ from app.retrieval.schemas import (
     SearchHit,
     SearchScope,
 )
+
+type SourceKey = tuple[UUID, UUID, UUID]  # chunk, document, knowledge base
 
 
 async def require_active_scope(
@@ -78,13 +80,67 @@ async def nearest_chunks(
     return [SearchHit.model_validate(row) for row in rows.mappings()]
 
 
-async def eligible_chunk_ids(
-    db: AsyncSession, owner_id: UUID, scope: SearchScope, chunk_ids: set[UUID]
-) -> set[UUID]:
+def _referenced_chunks(
+    owner_id: UUID, scope: SearchScope, sources: set[SourceKey]
+) -> Select[tuple[UUID, UUID, UUID]]:
     chunk = DocumentChunkModel
-    query = (
+    columns = (chunk.id, chunk.document_id, DocumentModel.knowledge_base_id)
+    return (
         _eligible_chunks(owner_id, scope)
-        .with_only_columns(chunk.id)
-        .where(chunk.id.in_(chunk_ids))
+        .with_only_columns(*columns)
+        .where(tuple_(*columns).in_(sources))
     )
-    return set(await db.scalars(query))
+
+
+async def available_sources(
+    db: AsyncSession, owner_id: UUID, scope: SearchScope, sources: set[SourceKey]
+) -> set[SourceKey]:
+    if not sources:
+        return set()
+    rows = await db.execute(_referenced_chunks(owner_id, scope, sources))
+    return {(chunk, document, base) for chunk, document, base in rows}
+
+
+async def resolve_source(
+    db: AsyncSession, owner_id: UUID, scope: SearchScope, source: SourceKey
+) -> str | None:
+    return await db.scalar(
+        _referenced_chunks(owner_id, scope, {source}).with_only_columns(
+            DocumentChunkModel.text
+        )
+    )
+
+
+async def lock_available_sources(
+    db: AsyncSession, owner_id: UUID, scope: SearchScope, sources: set[SourceKey]
+) -> bool:
+    # Avoid waiting on cleanup when an already-committed marker excludes evidence.
+    if await available_sources(db, owner_id, scope, sources) != sources:
+        return False
+    bases = {base for _, _, base in sources}
+    locked_bases = await db.scalars(
+        select(KnowledgeBaseModel.id)
+        .where(
+            KnowledgeBaseModel.id.in_(bases),
+            KnowledgeBaseModel.owner_id == owner_id,
+            KnowledgeBaseModel.deletion_started_at.is_(None),
+        )
+        .order_by(KnowledgeBaseModel.id)
+        .with_for_update(read=True)
+    )
+    if set(locked_bases) != bases:
+        return False
+
+    # Writers lock base before document. Keep both locks through turn commit.
+    documents = {document for _, document, _ in sources}
+    await db.execute(
+        select(DocumentModel.id)
+        .where(
+            DocumentModel.id.in_(documents),
+            DocumentModel.knowledge_base_id.in_(bases),
+        )
+        .order_by(DocumentModel.id)
+        .with_for_update(read=True)
+    )
+    # A worker may have changed chunks while we waited on its document lock.
+    return await available_sources(db, owner_id, scope, sources) == sources

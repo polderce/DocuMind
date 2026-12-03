@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass
 from typing import Annotated, Literal
 from uuid import UUID
@@ -9,7 +10,8 @@ from app.ai.local import LocalAIError
 from app.ai.providers import EmbeddingProvider, LLMProvider
 from app.rag.prompt import assemble_prompt
 from app.retrieval.queries import (
-    eligible_chunk_ids,
+    SourceKey,
+    lock_available_sources,
     nearest_chunks,
     require_active_scope,
 )
@@ -26,6 +28,10 @@ class Citation:
     start_offset: int
     end_offset: int
     quote: str
+
+    @property
+    def source_key(self) -> SourceKey:
+        return self.chunk_id, self.document_id, self.knowledge_base_id
 
 
 @dataclass(frozen=True)
@@ -80,7 +86,7 @@ async def answer_question(
     *,
     embedder: EmbeddingProvider,
     llm: LLMProvider,
-    previous_questions: tuple[str, ...] = (),
+    history_terms: frozenset[str] = frozenset(),
 ) -> RagResult:
     await require_active_scope(db, owner_id, request.scope)
     assemble_prompt(request.query, [])
@@ -89,9 +95,15 @@ async def answer_question(
     except LocalAIError:
         raise RagProviderError("embedding") from None
     hits = await nearest_chunks(db, owner_id, request.scope, embedding, request.limit)
-    prompt, evidence = assemble_prompt(
-        request.query, hits, previous_questions=previous_questions
-    )
+    if history_terms:
+        # History can change passage order without contributing text to the prompt.
+        hits.sort(
+            key=lambda hit: len(
+                history_terms.intersection(re.findall(r"[^\W_]+", hit.text.casefold()))
+            ),
+            reverse=True,
+        )
+    prompt, evidence = assemble_prompt(request.query, hits)
     if not evidence:
         return InsufficientEvidence()
 
@@ -116,11 +128,11 @@ async def answer_question(
         raise InvalidRagResponse("Invalid RAG answer or citations.")
 
     # Uncited prompt evidence may still have influenced the answer.
-    included_ids = {hit.chunk_id for hit in evidence.values()}
-    if (
-        await eligible_chunk_ids(db, owner_id, request.scope, included_ids)
-        != included_ids
-    ):
+    sources = {
+        (hit.chunk_id, hit.document_id, hit.knowledge_base_id)
+        for hit in evidence.values()
+    }
+    if not await lock_available_sources(db, owner_id, request.scope, sources):
         return InsufficientEvidence()
 
     citations = tuple(

@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 from uuid import UUID
@@ -29,15 +30,23 @@ class QuestionRequest(QueryRequest):
         return query
 
 
-class Message(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+@dataclass(frozen=True)
+class HistoricalCitation(Citation):
+    available: bool
 
+
+class ReferenceResolution(BaseModel):
+    available: bool
+    text: str | None
+
+
+class Message(BaseModel):
     id: UUID
     position: int
     role: Literal["user", "assistant"]
     status: Literal["answered", "insufficient_evidence"] | None
     text: str | None
-    citations: list[Citation]
+    citations: list[HistoricalCitation]
     created_at: datetime
 
 
