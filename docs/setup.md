@@ -120,6 +120,47 @@ includes the HTTP method, route template, and status code. The API engine and
 pool suppress their own logs, and the diagnostic omits SQL, parameter values,
 credentials, and exception details.
 
+### Local AI
+
+Run Bionic on macOS with its API bound to `127.0.0.1:1235`. The built-in
+adapter setting `AI_BASE_URL` defaults to `http://127.0.0.1:1235/v1`. For a
+Docker Desktop container, use `AI_BASE_URL=http://host.docker.internal:1235/v1`
+and keep the same loopback listener. These are the two supported URLs. Both
+routes can be checked with `GET /v1/models`. [Docker Desktop networking](https://docs.docker.com/desktop/features/networking/networking-how-tos/#connect-a-container-to-a-service-on-the-host)
+
+The adapters use the installed model IDs shown below. In an inference session,
+load only one model at a time and inspect the active model with `lms ps`.
+The flags apply to the temporary model instance.
+
+| Model | Initial load parameters |
+|---|---|
+| `text-embedding-qwen3-embedding-0.6b` | `--context-length 2048 --gpu off` |
+| `qwen/qwen3.5-9b` | Standard LM Studio MLX 1.15.2 with `--context-length 4096 --parallel 1` |
+
+```sh
+lms ps
+lms load text-embedding-qwen3-embedding-0.6b --context-length 2048 --gpu off --ttl 300
+# Send synthetic embedding requests before switching models.
+lms unload text-embedding-qwen3-embedding-0.6b
+lms runtime ls  # Verify that mlx-llm 1.15.2 is selected for MLX.
+lms load qwen/qwen3.5-9b --context-length 4096 --parallel 1 --ttl 300
+# Send synthetic generation requests with max_tokens=512.
+lms unload qwen/qwen3.5-9b
+```
+
+The LLM adapter reserves up to 512 output tokens. Keep the prompt and chat
+template within the remaining 3584 tokens at the target context size. Share one
+`LocalAIClient` between the adapters so each process sends one request at a
+time. On the 18 GiB target Mac, the MLX worker reached an observed footprint
+of 6.80 GiB. The short streaming probe delivered its first token in 0.54 s
+and decoded at 28.3 tokens/s. Keep the two models loaded in separate sessions.
+
+The adapters are available for explicit use. API startup leaves inference
+idle. The local client bypasses environment proxies, rejects redirects, and
+supports only the local provider. Use synthetic input for manual checks and confirm
+Bionic's server-side logging behavior before using private content. See the
+[DOC-001 evaluation](evaluation.md) for observed resource limits.
+
 ### On-demand testing
 
 Create a private `.env.test` once. The endpoint values are required and pinned

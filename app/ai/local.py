@@ -1,0 +1,115 @@
+from asyncio import Lock
+from typing import Annotated
+
+import httpx
+from pydantic import BaseModel, Field, ValidationError
+
+from app.core.config import Settings
+
+EMBEDDING_MODEL = "text-embedding-qwen3-embedding-0.6b"
+EMBEDDING_DIMENSIONS = 1024
+QUERY_INSTRUCTION = (
+    "Given a user question, retrieve relevant passages that answer the question"
+)
+LLM_MODEL = "qwen/qwen3.5-9b"
+LLM_MAX_OUTPUT_TOKENS = 512
+
+
+class LocalAIError(RuntimeError):
+    """A local inference request failed or returned an unusable result."""
+
+
+class _Embedding(BaseModel):
+    embedding: Annotated[
+        list[Annotated[float, Field(strict=True, allow_inf_nan=False)]],
+        Field(min_length=EMBEDDING_DIMENSIONS, max_length=EMBEDDING_DIMENSIONS),
+    ]
+
+
+class _EmbeddingResponse(BaseModel):
+    data: Annotated[list[_Embedding], Field(min_length=1, max_length=1)]
+
+
+class _Message(BaseModel):
+    content: str
+
+
+class _Choice(BaseModel):
+    message: _Message
+
+
+class _ChatResponse(BaseModel):
+    choices: Annotated[list[_Choice], Field(min_length=1, max_length=1)]
+
+
+class LocalAIClient:
+    """Share one client across both adapters to serialize inference in a process."""
+
+    def __init__(
+        self, settings: Settings, *, transport: httpx.AsyncBaseTransport | None = None
+    ) -> None:
+        self._base_url = settings.AI_BASE_URL
+        self._transport = transport
+        self._lock = Lock()
+
+    async def _post[Response: BaseModel](
+        self, path: str, payload: dict[str, object], response_type: type[Response]
+    ) -> Response:
+        try:
+            async with (
+                self._lock,
+                httpx.AsyncClient(
+                    base_url=self._base_url,
+                    timeout=httpx.Timeout(120, connect=5),
+                    trust_env=False,
+                    follow_redirects=False,
+                    transport=self._transport,
+                ) as client,
+            ):
+                response = await client.post(path, json=payload)
+                response.raise_for_status()
+            return response_type.model_validate_json(response.content)
+        except httpx.HTTPError:
+            raise LocalAIError("Local AI request failed.") from None
+        except ValidationError:
+            raise LocalAIError("Local AI returned an invalid response.") from None
+
+
+class LocalEmbedder:
+    def __init__(self, client: LocalAIClient) -> None:
+        self._client = client
+
+    async def embed(self, text: str) -> list[float]:
+        response = await self._client._post(
+            "embeddings", {"model": EMBEDDING_MODEL, "input": text}, _EmbeddingResponse
+        )
+        vector = response.data[0].embedding
+        if not any(vector):
+            raise LocalAIError("Local AI returned a zero embedding.")
+        return vector
+
+    async def embed_query(self, text: str) -> list[float]:
+        return await self.embed(f"Instruct: {QUERY_INSTRUCTION}\nQuery: {text}")
+
+
+class LocalLLM:
+    def __init__(self, client: LocalAIClient) -> None:
+        self._client = client
+
+    async def generate(self, prompt: str) -> str:
+        response = await self._client._post(
+            "chat/completions",
+            {
+                "model": LLM_MODEL,
+                "messages": [{"role": "user", "content": prompt}],
+                "max_tokens": LLM_MAX_OUTPUT_TOKENS,
+                "stream": False,
+                "reasoning_effort": "none",
+                "chat_template_kwargs": {"enable_thinking": False},
+            },
+            _ChatResponse,
+        )
+        content = response.choices[0].message.content
+        if not content.strip():
+            raise LocalAIError("Local AI returned an empty completion.")
+        return content

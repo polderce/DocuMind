@@ -8,10 +8,15 @@ from sqlalchemy import URL
 
 UploadLimit = Annotated[int, Field(gt=0, le=2_147_483_647)]
 DEFAULT_MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+LocalAIBaseURL = Literal[
+    "http://127.0.0.1:1235/v1",
+    "http://host.docker.internal:1235/v1",
+]
 
 
 class Settings(BaseSettings):
     DATABASE_URL: str
+    AI_BASE_URL: LocalAIBaseURL = "http://127.0.0.1:1235/v1"
     MAX_UPLOAD_BYTES: UploadLimit = DEFAULT_MAX_UPLOAD_BYTES
     S3_ENDPOINT: str = "http://127.0.0.1:8333"
     S3_BUCKET: str = "documind-dev"
