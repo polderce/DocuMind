@@ -80,6 +80,7 @@ async def answer_question(
     *,
     embedder: EmbeddingProvider,
     llm: LLMProvider,
+    previous_questions: tuple[str, ...] = (),
 ) -> RagResult:
     await require_active_scope(db, owner_id, request.scope)
     assemble_prompt(request.query, [])
@@ -88,7 +89,9 @@ async def answer_question(
     except LocalAIError:
         raise RagProviderError("embedding") from None
     hits = await nearest_chunks(db, owner_id, request.scope, embedding, request.limit)
-    prompt, evidence = assemble_prompt(request.query, hits)
+    prompt, evidence = assemble_prompt(
+        request.query, hits, previous_questions=previous_questions
+    )
     if not evidence:
         return InsufficientEvidence()
 
@@ -106,6 +109,7 @@ async def answer_question(
     cited_ids = set(generated.citations)
     if (
         not generated.answer.strip()
+        or "\x00" in generated.answer
         or len(cited_ids) != len(generated.citations)
         or not cited_ids <= evidence.keys()
     ):

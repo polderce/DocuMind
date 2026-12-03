@@ -31,10 +31,9 @@ type SearchScope = Annotated[
 ]
 
 
-class SearchRequest(BaseModel):
+class QueryRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    scope: SearchScope
     query: Annotated[
         str,
         Field(
@@ -43,7 +42,6 @@ class SearchRequest(BaseModel):
             description=(f"Non-blank query of at most {MAX_QUERY_BYTES} UTF-8 bytes."),
         ),
     ]
-    limit: Annotated[int, Field(strict=True, ge=1, le=100)] = 10
 
     @field_validator("query")
     @classmethod
@@ -51,6 +49,11 @@ class SearchRequest(BaseModel):
         if not query.strip() or len(query.encode("utf-8")) > MAX_QUERY_BYTES:
             raise ValueError("Query is blank or exceeds the UTF-8 byte limit")
         return query
+
+
+class SearchRequest(QueryRequest):
+    scope: SearchScope
+    limit: Annotated[int, Field(strict=True, ge=1, le=100)] = 10
 
 
 class SearchHit(BaseModel):

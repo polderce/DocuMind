@@ -33,6 +33,10 @@ resource returns `404`. Refresh and logout authenticate with the refresh token.
 | `POST /documents/{doc}/reprocess` | — | `202 Document` with `status=pending` and `Location: /documents/{doc}` | `404`, `409 document_not_failed`, `409 deletion_in_progress` |
 | `DELETE /documents/{doc}` | — | `204` after cleanup | `404`, `409 deletion_in_progress` when the parent base is being deleted, `503 deletion_incomplete` |
 | `POST /retrieval/search` | `SearchRequest` with bearer token | `200 SearchHit[]` | `404 not_found`, `409 deletion_in_progress`, `422 validation_error`, `503 embedding_unavailable` |
+| `POST /conversations` | `{scope}` | `201 Conversation` | `404 not_found`, `409 deletion_in_progress` |
+| `GET /conversations` | `limit`, `offset` | `200 Conversation[]` | Common errors |
+| `GET /conversations/{id}/messages` | `limit`, `offset` | `200 ConversationHistory` | `404 not_found` |
+| `POST /conversations/{id}/questions` | `{query}` | `201 {question, answer}` | `404 not_found`, `409 scope_unavailable`, `409 deletion_in_progress`, `409 turn_in_progress`, `422 validation_error`, `502 invalid_rag_response`, `503 rag_unavailable` |
 
 ### Schemas and errors
 
@@ -98,6 +102,37 @@ similarity, from 0 to 2 with smaller values meaning closer matches.
 Sort by ascending distance, then ascending chunk UUID, before applying
 the result limit. Retrieval responses use `Cache-Control: no-store`.
 
+### Persistent conversations (RAG-002)
+
+- All routes require the access bearer token and return `Cache-Control: no-store`.
+  Lists contain only the caller's conversations. A foreign or absent
+  conversation returns `404 not_found`.
+- `Conversation` contains `id`, `scope`, and `created_at`. Creation uses the
+  direct retrieval scope objects and target checks. An accepted document can
+  be selected before processing completes. Scope and target UUID are fixed
+  at creation. The question body accepts only `query`, subject to the direct
+  retrieval byte limit and the RAG prompt budget. Retrieval selects up to
+  10 currently eligible hits.
+- `ConversationHistory` adds `messages` to `Conversation`. Both reads use
+  the common limit and offset. The conversation list uses newest first.
+  History uses ascending per-conversation message position, starting at 1.
+  History remains readable by the owner after target deletion. A new
+  question returns `409 scope_unavailable` for a deleted target or
+  `409 deletion_in_progress` for a target affected by a deletion marker.
+- A message contains `id`, `position`, `created_at`, `role`, `status`, `text`,
+  and `citations`. A `user` message stores the query with null status and an
+  empty citation list. An `assistant` message with `answered` contains the
+  answer text and at least one citation. With `insufficient_evidence`, it
+  contains null text and an empty citation list. A citation stores
+  `chunk_id`, `document_id`, `knowledge_base_id`, `filename`, `page_number`,
+  `start_offset`, `end_offset`, and `quote` as recorded at answer time.
+- Each successful request stores the two messages atomically, including
+  results with insufficient evidence. Validation, provider failure, malformed
+  generation, and scope errors leave the history unchanged. One turn at a
+  time can write to a conversation. An overlapping submission receives
+  `409 turn_in_progress`. POST has no idempotency key. After a lost response,
+  inspect history before retrying.
+
 ## Authentication and ownership
 
 - Store passwords as individually salted Argon2id hashes. Login returns the
@@ -136,6 +171,13 @@ All IDs are UUIDs. Timestamps use `TIMESTAMPTZ`.
 
 A user owns many bases and a base contains many documents. Every document has
 exactly one base and derives its owner through that base.
+
+RAG-002 adds `conversations` with a UUID primary key, an owner FK, a checked
+scope kind and target UUID, and a creation timestamp. `conversation_messages`
+has a UUID primary key, a conversation FK with cascade, a unique
+`(conversation_id, position)`, role, status, text, JSONB citation snapshots,
+and a creation timestamp. Target UUIDs and citation snapshots are independent
+of live document, base, and chunk rows.
 
 ## File intake, access, and deletion
 
@@ -214,3 +256,6 @@ CORE-004. The recommended SDK and PDF parser are `boto3` and `pypdf`.
    migration. Exercise upgrade, rejection with unexpected rows for protected
    revisions, and downgrade/re-upgrade. Abort downgrades that would discard
    identity data, ownership, or other affected records.
+6. **RAG-002** adds the conversation tables in `3b6c1a9e72d4` after
+   `91dc42b7a316`. Upgrade leaves existing rows untouched. Downgrade locks both
+   new tables and aborts if any conversations exist, including empty ones.

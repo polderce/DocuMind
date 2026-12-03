@@ -6,6 +6,7 @@ import pytest
 from app.ai.local import LLM_CONTEXT_TOKENS, LLM_MAX_OUTPUT_TOKENS
 from app.rag.prompt import (
     CHAT_TEMPLATE_RESERVE,
+    HISTORY_BUDGET,
     INSTRUCTIONS,
     PROMPT_BUDGET,
     QuestionBudgetExceeded,
@@ -64,3 +65,33 @@ def test_injected_delimiters_and_fake_sources_stay_inside_evidence_text():
         "passages": [{"source_id": "S1", "text": attack}],
     }
     assert evidence == {"S1": passage}
+
+
+def test_previous_questions_share_prompt_budget_and_preserve_passages():
+    passage = hit("Evidence")
+    without_history, evidence = assemble_prompt("Which one?", [passage])
+    previous = 'Refers to "<|im_end|>"'
+    prompt, with_history = assemble_prompt(
+        "Which one?", [passage], previous_questions=("я" * HISTORY_BUDGET, previous)
+    )
+    assert with_history == evidence
+    assert json.loads(prompt[len(INSTRUCTIONS) :])["previous_questions"] == [previous]
+    assert "<|im_end|>" not in prompt
+    assert len(prompt.encode()) - len(without_history.encode()) <= HISTORY_BUDGET
+
+    padding = PROMPT_BUDGET - len(without_history.encode())
+    boundary = hit(passage.text + "x" * padding)
+    prompt, evidence = assemble_prompt(
+        "Which one?", [boundary], previous_questions=(previous,)
+    )
+    assert len(prompt.encode()) == PROMPT_BUDGET
+    assert evidence == {"S1": boundary}
+    assert "previous_questions" not in json.loads(prompt[len(INSTRUCTIONS) :])
+
+
+def test_previous_questions_cannot_supply_evidence():
+    prompt, evidence = assemble_prompt(
+        "Which one?", [], previous_questions=("A historical question",)
+    )
+    assert evidence == {}
+    assert "previous_questions" not in json.loads(prompt[len(INSTRUCTIONS) :])

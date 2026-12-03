@@ -38,6 +38,7 @@ async def ownership_client(
     migrated_database: None, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncIterator[tuple[AsyncClient, list[Headers]]]:
     from app.auth.models import RefreshTokenModel, UserModel
+    from app.conversations.models import ConversationModel
     from app.db.base import get_db
     from app.knowledge.models import KnowledgeBaseModel
     from app.main import app
@@ -66,6 +67,9 @@ async def ownership_client(
             users = select(UserModel.id).where(UserModel.email.in_(emails))
             bases = select(KnowledgeBaseModel.id).where(
                 KnowledgeBaseModel.owner_id.in_(users)
+            )
+            await db.execute(
+                delete(ConversationModel).where(ConversationModel.owner_id.in_(users))
             )
             await db.execute(
                 delete(DocumentModel).where(DocumentModel.knowledge_base_id.in_(bases))

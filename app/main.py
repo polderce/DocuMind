@@ -9,6 +9,7 @@ from sqlalchemy import text
 from app.auth.api import handle_auth_unavailable
 from app.auth.api import router as auth_router
 from app.auth.security import AuthUnavailable
+from app.conversations.api import router as conversations_router
 from app.core.http import (
     ApiError,
     ApiRoute,
@@ -28,6 +29,7 @@ app.include_router(knowledge_router)
 app.include_router(documents_router)
 app.include_router(upload_router)
 app.include_router(retrieval_router)
+app.include_router(conversations_router)
 app.add_exception_handler(ApiError, handle_api_error)
 app.add_exception_handler(AuthUnavailable, handle_auth_unavailable)
 logger = logging.getLogger(__name__)

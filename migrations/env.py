@@ -6,6 +6,7 @@ from sqlalchemy import pool
 from sqlalchemy.ext.asyncio import create_async_engine
 
 import app.auth.models
+import app.conversations.models
 import app.knowledge.models
 import app.models  # noqa: F401 - register models with Base.metadata.
 from app.core.config import IsolatedTestSettings, TestIsolationError, get_settings
