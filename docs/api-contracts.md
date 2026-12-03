@@ -32,6 +32,7 @@ resource returns `404`. Refresh and logout authenticate with the refresh token.
 | `GET /documents/{doc}/content` | — | `200` with the original file streamed as an attachment | `404`, `409 deletion_in_progress`, `503 file_unavailable` |
 | `POST /documents/{doc}/reprocess` | — | `202 Document` with `status=pending` and `Location: /documents/{doc}` | `404`, `409 document_not_failed`, `409 deletion_in_progress` |
 | `DELETE /documents/{doc}` | — | `204` after cleanup | `404`, `409 deletion_in_progress` when the parent base is being deleted, `503 deletion_incomplete` |
+| `POST /retrieval/search` | `SearchRequest` with bearer token | `200 SearchHit[]` | `404 not_found`, `409 deletion_in_progress`, `422 validation_error`, `503 embedding_unavailable` |
 
 ### Schemas and errors
 
@@ -65,6 +66,37 @@ resource returns `404`. Refresh and logout authenticate with the refresh token.
   `500 internal_error`. Responses and diagnostics omit credential values,
   object keys, and raw exception details. Existing document routes retain their
   current behavior and diagnostics until the approved CORE-003 cutover.
+
+### Direct retrieval (DOC-004)
+
+`SearchRequest` contains a non-blank `query` string, a `scope` object, and an
+optional integer `limit` from 1 to 100 (default 10). The query may contain at
+most 1892 UTF-8 bytes. The local adapter adds the verified Qwen instruction
+and newline within the embedding context budget. Queries beyond the byte
+limit are rejected. Valid queries are passed through as supplied.
+
+| Scope | JSON object |
+| --- | --- |
+| One document | `{"type":"document","document_id":"<UUID>"}` |
+| One knowledge base | `{"type":"knowledge_base","knowledge_base_id":"<UUID>"}` |
+| All of the authenticated user's documents | `{"type":"collection"}` |
+
+A selected foreign or absent resource, including an unaccepted document,
+returns `404`. A selected owned resource affected by deletion returns
+`409 deletion_in_progress`. Search ranks only accepted, completed
+documents belonging to the caller within the scope, with both document
+and knowledge base active when the search runs. An empty eligible set
+returns `200 []`. The ranking query applies those conditions even if
+eligibility changed during embedding.
+
+Each `SearchHit` contains `chunk_id`, `document_id`, `knowledge_base_id`,
+`filename`, `text`, zero-based chunk `ordinal`, `page_number` (one-based for
+PDF, null for TXT), and `start_offset` and `end_offset` (zero-based character
+positions in extracted page text or decoded TXT, with exclusive end).
+`cosine_distance` is pgvector's exact cosine distance, one minus cosine
+similarity, from 0 to 2 with smaller values meaning closer matches.
+Sort by ascending distance, then ascending chunk UUID, before applying
+the result limit. Retrieval responses use `Cache-Control: no-store`.
 
 ## Authentication and ownership
 

@@ -11,6 +11,8 @@ EMBEDDING_DIMENSIONS = 1024
 QUERY_INSTRUCTION = (
     "Given a user question, retrieve relevant passages that answer the question"
 )
+QUERY_PREFIX = f"Instruct: {QUERY_INSTRUCTION}\nQuery: "
+MAX_QUERY_BYTES = MAX_EMBEDDING_CHUNK_BYTES - len(QUERY_PREFIX.encode("utf-8"))
 LLM_MODEL = "qwen/qwen3.5-9b"
 LLM_MAX_OUTPUT_TOKENS = 512
 
@@ -94,7 +96,7 @@ class LocalEmbedder:
         return vector
 
     async def embed_query(self, text: str) -> list[float]:
-        return await self.embed(f"Instruct: {QUERY_INSTRUCTION}\nQuery: {text}")
+        return await self.embed(QUERY_PREFIX + text)
 
 
 class LocalLLM:
