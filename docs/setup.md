@@ -107,7 +107,54 @@ as the API. The pass retries cleanup of unaccepted records older than five
 minutes and removes unreferenced objects under the managed prefix. Run it
 periodically to catch late writes from earlier attempts. A nonzero exit
 signals that another pass is needed after recovery. Accepted pending work
-remains in PostgreSQL for the consumer.
+remains in PostgreSQL for the dispatcher.
+
+### Document dispatcher and worker
+
+After applying revision `5c8ae2c8ce14` to an approved database, start Redis
+and run these commands in separate terminals with the application's database
+and broker settings.
+
+```sh
+uv run --locked python -m app.documents.dispatch
+uv run --locked python -m app.documents.worker
+```
+
+Native development uses `DEV_REDIS_PASSWORD` from the existing infrastructure
+configuration for Redis at `127.0.0.1:6379/0`. In containers, run the same
+modules as separate processes with Python 3.14 and the locked dependencies.
+On the development Compose network, configure `DATABASE_URL` using
+`postgres:5432` and `REDIS_BROKER_URL` using `redis:6379/0`. Supply the
+credentials through the process environment and percent-encode them in URLs.
+Test mode uses the dedicated test settings and verifies service identity.
+
+The dispatcher polls every two seconds for accepted documents whose next
+action is due. PostgreSQL retains the pending record across publication
+failures, Redis message loss, and dispatcher restarts. A publication
+reservation becomes eligible again after 30 seconds if no worker claims it.
+Restore the broker or restart a stopped dispatcher to resume delivery.
+
+The worker uses Celery's solo pool with concurrency one and acknowledges
+messages after execution. Each delivery tries to claim the next attempt in
+PostgreSQL. Duplicate and outdated deliveries leave the document unchanged.
+The claim and result are committed in independent database sessions. Work
+runs outside the transactions, with a 30-second processing timeout and a
+60-second lease. After a worker interruption, the dispatcher recovers the
+expired lease. Both a failed attempt and an expired lease wait 5 seconds
+before the second attempt and 10 seconds before the third. After the third
+failure or expiry, the owner sees `failed` with `Document processing failed`.
+Broker publication failures do not spend a processing attempt.
+
+Claim and completion both check acceptance and document and knowledge base
+deletion markers under the same lock order as deletion. Completion also
+checks the attempt number and lease. The DOC-002 processor completes a
+deterministic stub and creates no processing artifacts.
+
+Use SIGTERM to stop the dispatcher and worker. If a worker exits during
+processing, keep the dispatcher running and restart the worker. Before
+downgrading the revision, stop accepting uploads and let the worker finish
+pending attempts, then stop both processes. The downgrade rejects
+`processing` rows and `pending` rows with a recorded attempt.
 
 ### API diagnostics
 

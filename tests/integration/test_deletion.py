@@ -5,7 +5,7 @@ from uuid import UUID, uuid4
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import text
+from sqlalchemy import select, text, update
 from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -292,8 +292,11 @@ async def test_deletion_migration_preserves_rows_and_guards_markers(uploads):
 
     async def set_marker(model, row_id, marked):
         async with document_session() as db:
-            row = await db.get(model, row_id)
-            row.deletion_started_at = get_utc_now() if marked else None
+            await db.execute(
+                update(model)
+                .where(model.id == row_id)
+                .values(deletion_started_at=get_utc_now() if marked else None)
+            )
             await db.commit()
 
     try:
@@ -307,13 +310,23 @@ async def test_deletion_migration_preserves_rows_and_guards_markers(uploads):
             )
             assert not columns.all()
         await asyncio.to_thread(command.upgrade, config, deletion_revision)
-        (after,) = await matching_rows(base)
-        assert (after.id, after.object_key, after.accepted_at) == (
+        async with document_session() as db:
+            snapshot = (
+                await db.execute(
+                    select(
+                        DocumentModel.id,
+                        DocumentModel.object_key,
+                        DocumentModel.accepted_at,
+                        DocumentModel.deletion_started_at,
+                    ).where(DocumentModel.knowledge_base_id == base)
+                )
+            ).one()
+        assert snapshot == (
             before.id,
             before.object_key,
             before.accepted_at,
+            None,
         )
-        assert after.deletion_started_at is None
         for model, row_id in ((DocumentModel, before.id), (KnowledgeBaseModel, base)):
             await set_marker(model, row_id, True)
             with pytest.raises(DBAPIError, match="Cannot remove deletion markers"):
@@ -323,7 +336,12 @@ async def test_deletion_migration_preserves_rows_and_guards_markers(uploads):
                     await db.scalar(text("SELECT version_num FROM alembic_version"))
                     == deletion_revision
                 )
-                assert (await db.get(model, row_id)).deletion_started_at is not None
+                assert (
+                    await db.scalar(
+                        select(model.deletion_started_at).where(model.id == row_id)
+                    )
+                    is not None
+                )
             await set_marker(model, row_id, False)
     finally:
         await asyncio.to_thread(command.upgrade, config, "head")

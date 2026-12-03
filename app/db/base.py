@@ -39,6 +39,10 @@ class Base(DeclarativeBase):
     pass
 
 
+async def dispose_database_engine() -> None:
+    await _engine.dispose()
+
+
 class DatabaseFailure(Exception):
     def __init__(self, *, unavailable: bool) -> None:
         self.unavailable = unavailable

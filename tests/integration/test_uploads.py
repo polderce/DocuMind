@@ -249,6 +249,7 @@ async def test_auth_and_size_gate_before_body_consumption(uploads, monkeypatch):
 
 async def test_pending_consumer_observes_only_durable_acceptance(uploads, monkeypatch):
     from app.documents.pending import pending_document_ids
+    from app.documents.processing import due_document_ids
     from app.documents.uploads import document_session
     from app.models import DocumentModel
 
@@ -272,6 +273,7 @@ async def test_pending_consumer_observes_only_durable_acceptance(uploads, monkey
         assert internal.accepted_at is None
         async with document_session() as db:
             assert internal.id not in await pending_document_ids(db)
+        assert internal.id not in await due_document_ids(100)
         assert (await client.get("/documents/", headers=owner)).json() == []
         assert_error(
             await client.get(f"/documents/{internal.id}", headers=owner),
@@ -288,6 +290,7 @@ async def test_pending_consumer_observes_only_durable_acceptance(uploads, monkey
         response = await asyncio.wait_for(request, 10)
     assert response.status_code == 202
     assert UUID(response.json()["id"]) == internal.id
+    assert internal.id in await due_document_ids(100)
     async with document_session() as db:
         assert internal.id in await pending_document_ids(db)
         accepted = await db.get(DocumentModel, internal.id)
@@ -372,6 +375,7 @@ async def test_reservation_commit_failure_never_starts_put(uploads, monkeypatch)
 
 
 async def test_put_cleanup_retry_and_late_object_reconciliation(uploads, monkeypatch):
+    from app.documents.processing import reserve_dispatch
     from app.documents.reconcile import ABANDONED_AFTER, reconcile_uploads
     from app.documents.storage import StorageError
     from app.documents.uploads import document_session
@@ -411,6 +415,8 @@ async def test_put_cleanup_retry_and_late_object_reconciliation(uploads, monkeyp
         path, headers=owner, files={"file": ("live.txt", b"live")}
     )
     assert accepted.status_code == 202
+    document_id = UUID(accepted.json()["id"])
+    assert await reserve_dispatch(document_id) == 0
     try:
         await put(late_key, BytesIO(b"late"), 4, "text/plain")
         assert await reconcile_uploads(storage) == 0
@@ -421,6 +427,9 @@ async def test_put_cleanup_retry_and_late_object_reconciliation(uploads, monkeyp
             accepted.headers["Location"] + "/content", headers=owner
         )
         assert download.content == b"live"
+        (live,) = await matching_rows(base)
+        assert live.id == document_id
+        assert live.processing_due_at is not None
     finally:
         await delete(late_key)
 

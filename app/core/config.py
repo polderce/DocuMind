@@ -1,6 +1,7 @@
 import os
 from functools import cache
 from typing import Annotated, Literal
+from urllib.parse import quote
 
 from pydantic import Field, SecretStr, ValidationError, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -16,6 +17,8 @@ LocalAIBaseURL = Literal[
 
 class Settings(BaseSettings):
     DATABASE_URL: str
+    REDIS_BROKER_URL: SecretStr | None = None
+    DEV_REDIS_PASSWORD: SecretStr | None = None
     AI_BASE_URL: LocalAIBaseURL = "http://127.0.0.1:1235/v1"
     MAX_UPLOAD_BYTES: UploadLimit = DEFAULT_MAX_UPLOAD_BYTES
     S3_ENDPOINT: str = "http://127.0.0.1:8333"
@@ -26,6 +29,14 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=(".env", ".env.infra"), env_file_encoding="utf-8", extra="ignore"
     )
+
+    def redis_broker_url(self) -> str:
+        if self.REDIS_BROKER_URL is not None:
+            return self.REDIS_BROKER_URL.get_secret_value()
+        if self.DEV_REDIS_PASSWORD is None:
+            raise RuntimeError("Set REDIS_BROKER_URL or DEV_REDIS_PASSWORD.")
+        password = quote(self.DEV_REDIS_PASSWORD.get_secret_value(), safe="")
+        return f"redis://:{password}@127.0.0.1:6379/0"
 
 
 TestSecret = Annotated[SecretStr, Field(min_length=32, max_length=64)]
@@ -68,6 +79,10 @@ class IsolatedTestSettings(BaseSettings):
             port=5434,
             database="documind_test",
         )
+
+    def redis_broker_url(self) -> str:
+        password = self.TEST_REDIS_PASSWORD.get_secret_value()
+        return f"redis://documind-test:{password}@{self.TEST_REDIS_ENDPOINT}/0"
 
 
 class TestIsolationError(RuntimeError):
