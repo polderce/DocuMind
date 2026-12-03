@@ -16,8 +16,10 @@ fails if the lockfile needs to be updated.
 
 ## Web application
 
-See the [web setup guide](../web/README.md) for installing and running the
-Vite client, session behavior, and the isolated browser smoke test.
+See the [root startup guide](../README.md#start-locally) for the full Compose
+stack with a production frontend and same-origin API routing. The
+[web setup guide](../web/README.md) covers the Vite client, session behavior,
+and both browser checks.
 
 ## Updating dependencies
 
@@ -270,6 +272,31 @@ supports only the local provider. Use synthetic input for manual checks and conf
 Bionic's server-side logging behavior before using private content. See the
 [DOC-001 evaluation](evaluation.md) for observed resource limits.
 
+#### Interactive Bionic runtime
+
+The browser workflow needs document and query embeddings plus answer
+generation. Bionic 1.2.4+8 returned HTTP 400 when it attempted to load the
+embedding model with its automatic settings on the verification Mac.
+The local model switcher uses the explicit load parameters above, serializes
+the calls, and unloads the previous model before switching. Both listeners
+bind to loopback. DocuMind keeps its existing API endpoint on port 1235.
+
+With the required models installed, `lms` and `uv` in your PATH, and no
+models loaded, run this from the repository root. Start the server on
+1236 with the existing server stopped.
+
+```sh
+lms server start --port 1236 --bind 127.0.0.1
+uv run --locked uvicorn scripts.serve_local_ai:app --host 127.0.0.1 --port 1235
+```
+
+Keep the switcher running while using the app. To stop it, press Ctrl+C
+and check `lms ps`. If it was killed before shutdown, unload any remaining
+verification model with `lms unload <model-id>`. Then run `lms server stop`
+if the server was started for DocuMind. Use the direct port-1235 Bionic
+listener and no switcher for the manual adapter and evaluation procedures
+above.
+
 ### On-demand testing
 
 Create a private `.env.test` once. The endpoint values are required and pinned
@@ -305,6 +332,10 @@ running and `.env.test` configured.
 The script runs Ruff lint and format checks and the unit suite, validates
 `.env.test` before starting Docker services, and runs the integration suite.
 It stops the test services on exit and retains their volumes and credentials.
+Reserve the `documind-test` volumes for this suite. Migration downgrades
+require an empty database outside each test's own fixtures. The browser
+test keeps its synthetic data in the separate `documind-browser-test`
+project.
 For unit-only work, `uv run --locked pytest tests/unit` runs the isolation
 regressions and the deterministic embedding and LLM doubles without live
 services, LM Studio, or external APIs.
@@ -349,3 +380,9 @@ existing deterministic doubles and require neither LM Studio nor external
 AI APIs. The final workflow step removes the test containers, network,
 volumes, and credentials after success or failure. GitHub discards the runner
 VM when the job ends, including when a run is cancelled.
+
+The separate [Frontend CI workflow](../.github/workflows/frontend.yml) runs
+on the same events. It uses Node.js 24.15.0 and the npm lockfile to run type
+checking, lint, Vitest with mocked API responses, and the production build.
+The [browser checks](../web/README.md#verification) run locally against
+isolated services.

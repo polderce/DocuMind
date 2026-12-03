@@ -59,4 +59,4 @@ Implement and verify the initial web application after the backend readiness gat
 | ID | Task | Depends on | Acceptance criteria |
 |---|---|---|---|
 | WEB-001 | Implement initial web workflows | RAG-005 | The interface uses approved contracts for registration and authentication, knowledge base and document management, upload and status, RAG, history, and source references with unavailable-source indicators. AC-018. |
-| WEB-002 | Verify the full-stack release | WEB-001 | Verify the web workflows and ownership boundaries end to end. The documented local startup procedure, required checks, and evaluation evidence are reproducible without a paid dependency or mandatory cloud deployment. AC-008, AC-010, AC-018. |
+| WEB-002 | Verify the full-stack release | WEB-001 | Verify the web workflows and ownership boundaries end to end. The documented local startup procedure, required checks, and evaluation evidence are reproducible without a paid dependency or mandatory cloud deployment. AC-008, AC-010, AC-018. See the [verification record](release-verification.md). |

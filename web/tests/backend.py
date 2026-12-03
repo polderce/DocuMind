@@ -1,4 +1,4 @@
-"""Isolated API and worker entry points for the WEB-001 browser smoke test."""
+"""Isolated API and worker entry points for the browser release test."""
 
 import asyncio
 import json
@@ -16,6 +16,7 @@ from app.rag.prompt import INSTRUCTIONS
 from tests.doubles import FakeEmbedder, StubLLM
 
 embedder = FakeEmbedder(dimensions=EMBEDDING_DIMENSIONS)
+RECOVERABLE_PASSAGE = "The on-call handover starts at 08:00 UTC."
 answer = StubLLM(
     json.dumps(
         {
@@ -35,6 +36,17 @@ class BrowserTestLLM:
         if question == "Is it safe to deploy on Sunday?":
             return '{"status":"insufficient_evidence"}'
         return await answer.generate(prompt)
+
+
+class BrowserWorkerEmbedder:
+    def __init__(self) -> None:
+        self.failures_remaining = 3
+
+    async def embed(self, text: str) -> list[float]:
+        if text == RECOVERABLE_PASSAGE and self.failures_remaining:
+            self.failures_remaining -= 1
+            raise LocalAIError("Simulated embedding outage")
+        return await embedder.embed(text)
 
 
 def serve() -> None:
@@ -72,7 +84,8 @@ def main() -> None:
 
         from app.documents import worker
 
-        with patch.object(worker, "worker_embedder", return_value=embedder):
+        worker_embedder = BrowserWorkerEmbedder()
+        with patch.object(worker, "worker_embedder", return_value=worker_embedder):
             worker.main()
     else:
         serve()

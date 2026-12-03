@@ -2,14 +2,23 @@ import { defineConfig } from '@playwright/test'
 
 const ui = 'http://127.0.0.1:4179'
 const backend = 'http://127.0.0.1:8011'
+const releaseOrigin = process.env.WEB_RELEASE_ORIGIN
+if (releaseOrigin && !/^http:\/\/127\.0\.0\.1:[0-9]+$/.test(releaseOrigin)) {
+  throw new Error('WEB_RELEASE_ORIGIN must be the loopback origin of an isolated Compose project.')
+}
 
 export default defineConfig({
   testDir: './tests',
   testMatch: '**/*.spec.ts',
   workers: 1,
   timeout: 90_000,
-  use: { baseURL: ui, channel: process.env.PW_CHANNEL, viewport: { width: 1280, height: 900 } },
-  webServer: [
+  grep: releaseOrigin ? /native Bionic/ : /isolated FastAPI/,
+  use: {
+    baseURL: releaseOrigin ?? ui,
+    channel: process.env.PW_CHANNEL,
+    viewport: { width: 1280, height: 900 },
+  },
+  webServer: releaseOrigin ? undefined : [
     {
       command: 'cd .. && uv run --locked python -m web.tests.backend',
       url: backend,

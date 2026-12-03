@@ -9,6 +9,9 @@ references.
 
 ## Local startup
 
+For the production bundle served through NGINX and the complete local stack,
+follow the [root startup guide](../README.md#start-locally).
+
 Use Node.js 24 LTS (22.13+ also supported), npm, and an already configured
 backend running on `127.0.0.1:8000`. Set up the API, worker, dispatcher, and
 local AI using the [backend setup guide](../docs/setup.md).
@@ -63,11 +66,13 @@ npm test
 npm run build
 ```
 
-The focused Playwright smoke test uses the production bundle, a real FastAPI
+The deterministic Playwright test uses the production bundle, a real FastAPI
 process, the document worker and dispatcher, and deterministic embedding and
 LLM doubles. Prepare the backend Python environment and isolated test
 configuration using the [on-demand testing guide](../docs/setup.md#on-demand-testing).
-Use a dedicated test stack with no other test run on its ports.
+Use the browser-specific Compose project below. Its synthetic accounts and
+history remain in its own volumes. Stop the backend quality gate's stack
+before starting the browser stack because the test ports are shared.
 
 Run from the repository root after building the frontend.
 
@@ -77,7 +82,7 @@ Run from the repository root after building the frontend.
   set -e
   export DOCUMIND_ENV=test
   test_compose() {
-    docker compose -p documind-test -f compose.test.yaml --env-file .env.test "$@"
+    docker compose -p documind-browser-test -f compose.test.yaml --env-file .env.test "$@"
   }
   uv run --locked --env-file .env.test python -m app.core.isolation --config-only
   trap 'test_compose stop' EXIT
@@ -91,3 +96,23 @@ existing migrations. It creates synthetic accounts in the test stack and
 binds the API and preview server to loopback ports 8011 and 4179. Set
 `PW_CHANNEL=chrome` to use an installed Google Chrome and optionally set
 `WEB_SCREENSHOTS` to an absolute output directory to save screenshots.
+
+### Native Bionic browser check
+
+Start the full stack from the [root guide](../README.md#start-locally) with a
+fresh Compose project, independently generated credentials, and fresh volumes.
+Use any free loopback web port. Follow the
+[interactive Bionic setup](../docs/setup.md#interactive-bionic-runtime) with
+both approved models installed. After installing the frontend dependencies
+and a Playwright browser, run
+from the repository root with the isolated web port.
+
+```sh
+WEB_RELEASE_ORIGIN=http://127.0.0.1:8080 npm --prefix web run test:integration
+```
+
+This mode uses the already running Compose stack. It creates a synthetic
+account and text document, waits for processing, asks one question, reopens
+history, and resolves a citation through NGINX. Afterward stop the verification
+stack and the model switcher. Use `lms ps` to confirm that the models are
+unloaded and stop the Bionic server if it was started for the check.

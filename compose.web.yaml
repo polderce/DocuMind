@@ -1,0 +1,22 @@
+services:
+  postgres:
+    ports: !reset []
+  redis:
+    ports: !reset []
+  s3:
+    ports: !reset []
+  api:
+    ports: !reset []
+
+  web:
+    build: ./web
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${DOCUMIND_WEB_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/api/"]
+      interval: 3s
+      timeout: 3s
+      retries: 20

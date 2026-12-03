@@ -33,6 +33,13 @@ async function signIn(page: Page, account: ReturnType<typeof credentials>) {
   await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible()
 }
 
+async function createBase(page: Page, name: string) {
+  await page.getByRole('main').getByRole('button', { name: /New knowledge base/ }).click()
+  await page.getByRole('dialog').getByLabel('Name').fill(name)
+  await page.getByRole('dialog').getByRole('button', { name: 'Create knowledge base' }).click()
+  await expect(page.getByRole('main').getByRole('heading', { name })).toBeVisible()
+}
+
 async function upload(page: Page, name: string, file: string | Buffer) {
   await page.getByRole('button', { name: /Upload document/ }).click()
   const modal = page.getByRole('dialog')
@@ -65,11 +72,8 @@ test('document and chat workflows use the isolated FastAPI backend', async ({ pa
   const rotation = page.waitForResponse((response) =>
     new URL(response.url()).pathname === '/api/auth/refresh' && response.status() === 200,
   )
-  await workspace.getByRole('button', { name: /New knowledge base/ }).click()
-  await page.getByRole('dialog').getByLabel('Name').fill('Platform operations')
-  await page.getByRole('dialog').getByRole('button', { name: 'Create knowledge base' }).click()
+  await createBase(page, 'Platform operations')
   await rotation
-  await expect(workspace.getByRole('heading', { name: 'Platform operations' })).toBeVisible()
   await workspace.getByRole('button', { name: 'Rename', exact: true }).click()
   await page.getByRole('dialog').getByLabel('Name').fill('Platform runbooks')
   await page.getByRole('dialog').getByRole('button', { name: 'Save name' }).click()
@@ -77,11 +81,18 @@ test('document and chat workflows use the isolated FastAPI backend', async ({ pa
 
   const source = await upload(page, 'release-runbook.txt', content)
   await expect(source.getByText('Ready', { exact: true })).toBeVisible({ timeout: 20_000 })
-  const failed = await upload(page, 'empty-notes.txt', '   \n')
-  await expect(failed.getByText('Failed', { exact: true })).toBeVisible({ timeout: 20_000 })
+  const failed = await upload(page, 'handover-notes.txt', 'The on-call handover starts at 08:00 UTC.')
+  await expect(failed.getByText('Failed', { exact: true })).toBeVisible({ timeout: 25_000 })
+  await expect(failed.getByText('Document processing failed')).toBeVisible()
+  const retryResponse = page.waitForResponse((response) =>
+    new URL(response.url()).pathname.endsWith('/reprocess'),
+  )
   await failed.getByRole('button', { name: /Retry processing/ }).click()
+  const retry = await retryResponse
+  expect(retry.status()).toBe(202)
+  expect(await retry.json()).toMatchObject({ status: 'pending' })
   await expect(workspace.getByText('Reprocessing requested.')).toBeVisible()
-  await expect(failed.getByText('Failed', { exact: true })).toBeVisible({ timeout: 20_000 })
+  await expect(failed.getByText('Ready', { exact: true })).toBeVisible({ timeout: 20_000 })
   const printPage = await page.context().newPage()
   await printPage.setContent('<h1>Deployment checklist</h1><p>Confirm the staging build before each rollout.</p>')
   const pdf = await printPage.pdf({ format: 'A4' })
@@ -97,7 +108,7 @@ test('document and chat workflows use the isolated FastAPI backend', async ({ pa
   const download = await downloadPromise
   expect(download.suggestedFilename()).toBe('release-runbook.txt')
   expect(await readFile(await download.path(), 'utf8')).toBe(content)
-  await failed.getByRole('button', { name: 'Delete empty-notes.txt' }).click()
+  await failed.getByRole('button', { name: 'Delete handover-notes.txt' }).click()
   await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click()
   await expect(failed).toHaveCount(0)
 
@@ -147,6 +158,12 @@ test('document and chat workflows use the isolated FastAPI backend', async ({ pa
   await expect(modal.getByText(/all its documents, files, and searchable content/)).toBeVisible()
   await modal.getByRole('button', { name: 'Delete base and documents' }).click()
   await expect(workspace.getByText('Knowledge base deleted.')).toBeVisible()
+  await createBase(page, 'Temporary operations')
+  await workspace.getByRole('button', { name: 'Delete knowledge base' }).click()
+  await modal.getByRole('button', { name: 'Delete', exact: true }).click()
+  await expect(workspace.getByText('Knowledge base deleted.')).toBeVisible()
+  await createBase(page, 'Private drafts')
+  const privateBaseURL = page.url()
   await page.getByRole('navigation', { name: 'Workspace' }).getByRole('link', { name: 'Conversations', exact: true }).click()
   await workspace.locator('a').filter({ hasText: 'Knowledge base conversation' }).click()
   await expect(workspace.getByText(/source for this conversation was deleted/)).toBeVisible()
@@ -155,7 +172,9 @@ test('document and chat workflows use the isolated FastAPI backend', async ({ pa
   await citation.click()
   await expect(modal.getByText(/Unavailable source/)).toBeVisible()
   await expect(modal.getByRole('heading', { name: 'Saved quote' })).toBeVisible()
+  await expect(modal.getByText(content, { exact: false }).first()).toBeVisible()
   await modal.getByRole('button', { name: 'Close dialog' }).click()
+  await screenshot(page, 'unavailable-source.png')
 
   expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0])
   const revoke = page.waitForResponse((response) =>
@@ -165,14 +184,69 @@ test('document and chat workflows use the isolated FastAPI backend', async ({ pa
   await revoke
   await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible()
   await register(page, other)
-  await signIn(page, other)
-  await expect(workspace.getByText('No knowledge bases yet')).toBeVisible()
-  await page.getByRole('navigation', { name: 'Workspace' }).getByRole('link', { name: 'Conversations', exact: true }).click()
+  // Hold the second account's list responses so a stale cache would be visible.
+  let releaseLists: () => void = () => {}
+  const listsReady = new Promise<void>((resolve) => { releaseLists = resolve })
+  const listRequests = (url: URL) => ['/api/knowledge-bases', '/api/conversations'].includes(url.pathname)
+  await page.route(listRequests, async (route) => {
+    await listsReady
+    await route.continue()
+  })
+  try {
+    await signIn(page, other)
+    await expect(workspace.getByText('Loading knowledge bases…')).toBeVisible()
+    await expect(page.getByText('Private drafts', { exact: true })).toHaveCount(0)
+    await page.getByRole('navigation', { name: 'Workspace' }).getByRole('link', { name: 'Conversations', exact: true }).click()
+    await expect(workspace.getByText('Loading conversations…')).toBeVisible()
+    await expect(workspace.getByText('Knowledge base conversation')).toHaveCount(0)
+  } finally {
+    releaseLists()
+    await page.unrouteAll({ behavior: 'wait' })
+  }
   await expect(workspace.getByText('No conversations yet')).toBeVisible()
+  await page.getByRole('navigation', { name: 'Workspace' }).getByRole('link', { name: 'Knowledge bases', exact: true }).click()
+  await expect(workspace.getByText('No knowledge bases yet')).toBeVisible()
+  await page.goto(privateBaseURL)
+  await signIn(page, other)
+  await expect(workspace.getByText('Knowledge base unavailable')).toBeVisible()
   await page.goto(chatURL)
   await signIn(page, other)
   await expect(workspace.getByText('Could not open this conversation.')).toBeVisible()
   await expect(workspace.getByText(excerpt, { exact: true })).toHaveCount(0)
   await page.reload()
+  await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible()
+})
+
+test('Compose release answers a synthetic question through native Bionic', async ({ page }) => {
+  test.setTimeout(180_000)
+  const account = credentials()
+  const passage = 'The dispatch code for the Orion exercise is GLASS-82.'
+  await page.goto('/')
+  await register(page, account)
+  await signIn(page, account)
+  await createBase(page, 'Orion exercise')
+  const document = await upload(page, 'exercise-dispatch.txt', passage)
+  await expect(document.getByText('Ready', { exact: true })).toBeVisible({ timeout: 55_000 })
+
+  const workspace = page.getByRole('main')
+  await workspace.getByRole('link', { name: /Start a conversation/ }).click()
+  await workspace.getByRole('button', { name: 'Start conversation', exact: true }).click()
+  await workspace.getByLabel('Your question').fill('What is the dispatch code for the Orion exercise?')
+  await workspace.getByRole('button', { name: /Send question/ }).click()
+  const citation = workspace.getByRole('button', { name: /exercise-dispatch.txt/ })
+  await expect(citation).toBeVisible({ timeout: 100_000 })
+  await expect(workspace.getByText(/GLASS-82/)).toBeVisible()
+
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible()
+  await signIn(page, account)
+  await expect(workspace.getByText(/GLASS-82/)).toBeVisible()
+  await citation.click()
+  const modal = page.getByRole('dialog')
+  await expect(modal.getByRole('heading', { name: 'Current source passage' })).toBeVisible()
+  await expect(modal.getByText(passage, { exact: true }).first()).toBeVisible()
+  await screenshot(page, 'native-source.png')
+  await modal.getByRole('button', { name: 'Close dialog' }).click()
+  await page.getByRole('button', { name: 'Sign out' }).click()
   await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible()
 })
