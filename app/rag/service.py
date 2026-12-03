@@ -77,6 +77,14 @@ class _GeneratedInsufficiency(BaseModel):
 _generation = TypeAdapter(
     Annotated[_GeneratedAnswer | _GeneratedInsufficiency, Field(discriminator="status")]
 )
+# Inline the same two branches for the provider's JSON grammar.
+RAG_RESPONSE_SCHEMA: dict[str, object] = {
+    "type": "object",
+    "anyOf": [
+        _GeneratedAnswer.model_json_schema(),
+        _GeneratedInsufficiency.model_json_schema(),
+    ],
+}
 
 
 async def answer_question(
@@ -87,6 +95,7 @@ async def answer_question(
     embedder: EmbeddingProvider,
     llm: LLMProvider,
     history_terms: frozenset[str] = frozenset(),
+    previous_chunk_id: UUID | None = None,
 ) -> RagResult:
     await require_active_scope(db, owner_id, request.scope)
     assemble_prompt(request.query, [])
@@ -95,15 +104,21 @@ async def answer_question(
     except LocalAIError:
         raise RagProviderError("embedding") from None
     hits = await nearest_chunks(db, owner_id, request.scope, embedding, request.limit)
-    if history_terms:
-        # History can change passage order without contributing text to the prompt.
+    if history_terms or previous_chunk_id is not None:
         hits.sort(
-            key=lambda hit: len(
-                history_terms.intersection(re.findall(r"[^\W_]+", hit.text.casefold()))
+            key=lambda hit: (
+                hit.chunk_id == previous_chunk_id,
+                len(
+                    history_terms.intersection(
+                        re.findall(r"[^\W_]+", hit.text.casefold())
+                    )
+                ),
             ),
             reverse=True,
         )
-    prompt, evidence = assemble_prompt(request.query, hits)
+    prompt, evidence = assemble_prompt(
+        request.query, hits, previous_chunk_id=previous_chunk_id
+    )
     if not evidence:
         return InsufficientEvidence()
 

@@ -1,0 +1,11 @@
+[
+  {
+    "id": "explicit-02",
+    "category": "explicit comparison for Q02",
+    "conversation": "explicit-stations",
+    "scope": "base:stations",
+    "question": "How often is Orion station's beacon calibrated?",
+    "answer": "Every 37 days.",
+    "citations": ["station-register.pdf#1"]
+  }
+]

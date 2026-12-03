@@ -34,6 +34,7 @@ from app.core.http import (
     Limit,
     Offset,
 )
+from app.rag.service import RAG_RESPONSE_SCHEMA
 from app.retrieval.api import retrieval_embedder
 
 router = APIRouter(
@@ -46,7 +47,7 @@ router = APIRouter(
 
 @cache
 def conversation_llm() -> LLMProvider:
-    return LocalLLM(local_ai_client())
+    return LocalLLM(local_ai_client(), response_schema=RAG_RESPONSE_SCHEMA)
 
 
 @router.post("", status_code=201, responses={409: {"model": ErrorResponse}})

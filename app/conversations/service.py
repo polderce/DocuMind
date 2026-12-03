@@ -232,15 +232,34 @@ async def submit_question(
         )
     ).all()
     position = recent[0].position + 2 if recent else 1
+    query_tokens = set(re.findall(r"[^\W_]+", query.casefold()))
     previous_questions = select_history(
         query, [entry.text for entry in recent if entry.text is not None]
     )
     history_terms = (
         set(re.findall(r"[^\W_]+", " ".join(previous_questions).casefold()))
-        - set(re.findall(r"[^\W_]+", query.casefold()))
+        - query_tokens
         - _STOP_WORDS
         - _FOLLOW_UP
     )
+
+    previous_chunk_id = None
+    if (
+        query_tokens & _FOLLOW_UP
+        and previous_questions
+        and previous_questions[0] == recent[0].text
+    ):
+        stored = await db.scalar(
+            select(MessageModel.citations).where(
+                MessageModel.conversation_id == row.id,
+                MessageModel.position == position - 1,
+                MessageModel.role == "assistant",
+                MessageModel.status == "answered",
+            )
+        )
+        citations = _citations.validate_python(stored or [])
+        if len(citations) == 1:
+            previous_chunk_id = citations[0].chunk_id
 
     try:
         result = await answer_question(
@@ -250,6 +269,7 @@ async def submit_question(
             embedder=embedder,
             llm=llm,
             history_terms=frozenset(history_terms),
+            previous_chunk_id=previous_chunk_id,
         )
         # Recheck the target even when retrieval found insufficient evidence.
         await require_active_scope(db, owner_id, scope)

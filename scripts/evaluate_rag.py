@@ -188,6 +188,7 @@ class MeasuredTransport(httpx.AsyncHTTPTransport):
         if model == LLM_MODEL or response.is_error:
             record["provider_response"] = response.json()
         if model == LLM_MODEL:
+            record["response_format"] = payload.get("response_format", {}).get("type")
             record["prompt"] = json.loads(
                 payload["messages"][0]["content"].split("Input data:\n", 1)[1]
             )
@@ -415,7 +416,9 @@ async def cleanup(
         await db.commit()
 
 
-async def evaluate(dataset: Record, report: Record) -> None:
+async def evaluate(
+    dataset: Record, report: Record, comparison_cases: list[Record]
+) -> None:
     if os.environ.get("DOCUMIND_ENV") != "test":
         raise RuntimeError("Set DOCUMIND_ENV=test and load isolated test settings.")
     settings = get_settings()
@@ -433,11 +436,13 @@ async def evaluate(dataset: Record, report: Record) -> None:
     os.environ["AUTH_JWT_SECRET"] = token_hex(32)
     from app.conversations.api import conversation_llm
     from app.main import app
+    from app.rag.service import RAG_RESPONSE_SCHEMA
     from app.retrieval.api import retrieval_embedder
 
     transport = MeasuredTransport()
     client = LocalAIClient(settings, transport=transport)
-    embedder, llm = LocalEmbedder(client), LocalLLM(client)
+    embedder = LocalEmbedder(client)
+    llm = LocalLLM(client, response_schema=RAG_RESPONSE_SCHEMA)
     app.dependency_overrides.update(
         {retrieval_embedder: lambda: embedder, conversation_llm: lambda: llm}
     )
@@ -469,6 +474,18 @@ async def evaluate(dataset: Record, report: Record) -> None:
                 await run_cases(
                     api, dataset, owner, bases, documents, transport, report
                 )
+                if comparison_cases:
+                    comparison: Record = {"cases": []}
+                    report["comparison_cases"] = comparison["cases"]
+                    await run_cases(
+                        api,
+                        {"cases": comparison_cases},
+                        owner,
+                        bases,
+                        documents,
+                        transport,
+                        comparison,
+                    )
             finally:
                 await cleanup(api, owners, bases, emails)
                 report["fixtures_cleaned"] = True
@@ -487,6 +504,9 @@ def main() -> None:
     mode.add_argument(
         "--export-corpus", type=Path, help="Materialize the dataset without services"
     )
+    parser.add_argument(
+        "--comparison-cases", type=Path, help="Optional separate JSON list of cases"
+    )
     args = parser.parse_args()
     dataset = json.loads(DATASET.read_text())
     if args.export_corpus:
@@ -497,9 +517,12 @@ def main() -> None:
                 file.write(document_bytes(document)[0])
         return
     report: Record = {"cases": []}
+    comparison_cases = (
+        json.loads(args.comparison_cases.read_text()) if args.comparison_cases else []
+    )
     with args.output.open("x") as output:
         try:
-            asyncio.run(evaluate(dataset, report))
+            asyncio.run(evaluate(dataset, report, comparison_cases))
         finally:
             json.dump(report, output, ensure_ascii=False, indent=2)
             output.write("\n")

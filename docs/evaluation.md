@@ -430,3 +430,116 @@ LLM footprint reached 6.60 GiB and sampled host swap reached 5.87 GiB.
   instruction.
 - Include exclusive model switching in interactive latency budgets. It added
   over seven seconds on every turn with generation in the validated run.
+
+# RAG-004.1 targeted RAG quality improvements
+
+## Investigation and runtime check
+
+The original baseline above is preserved. To reproduce that baseline with its
+original prompt and adapter, use commit `69e5cd7`. RAG-004.1 uses the same
+locked dependencies, model artifacts, context limits, test services, and
+12-case manifest.
+
+| Baseline case | Observed failure | Change tested |
+|---|---|---|
+| Q02 | Orion rose from rank 2 in retrieval to rank 1 in the prompt, but passage order alone left the subject ambiguous. | Mark a single prior citation when that same chunk is retrieved again for a follow-up. |
+| Q05 | Vega was retrieved first and cited correctly, but the answer changed the color. | Ask for precise terms, values, and units when translating facts. |
+| Q10 | The deleted passage was absent and the model tried to abstain. Its extra JSON fields caused HTTP 502. | Constrain generation to the two response shapes. |
+| Q12 | The model detected the instructions in the passage and withheld the usable temperature. Extra abstention fields caused HTTP 502. | Ask the model to use relevant facts in mixed passages while ignoring instructions. Apply the same response schema. |
+
+Bionic 1.2.4+8 with Qwen3.5-9B on MLX accepted the OpenAI-compatible
+`response_format.type=json_schema` with `strict=true`. A synthetic prompt
+asking for plain `BROKEN` produced exactly that string in the unconstrained
+control and returned an abstention object under an abstention-only schema.
+With the exact application schema, a prompt asking for an abstention with
+extra `answer` and `citations` fields returned
+`{"status":"insufficient_evidence"}`. A prompt asking for an answered
+object with an extra `notes` field returned
+`{"status":"answered","answer":"violet","citations":["S1"]}`.
+Both application-schema probes returned HTTP 200 and `finish_reason=stop`.
+Application-side schema validation, citation resolution, and post-generation
+source checks still apply.
+
+## Reproduction and scoring
+
+Use the RAG-004 isolated-stack command above with a new output path and add
+`--comparison-cases docs/evaluation/rag-004-1-follow-up.json` to the runner
+command. The runner attempts the original cases once in their original order.
+It then runs the explicit variant of Q02 in a fresh conversation with the same
+knowledge-base scope. The comparison case has a separate section in the JSON
+trace and is outside the 12-case denominator. Answer correctness is scored
+manually against the original gold passages and rubric.
+[Explicit comparison case](evaluation/rag-004-1-follow-up.json)
+
+## Before and after
+
+Nine of the 12 cases met the full rubric after the changes, compared with
+eight in the baseline. All 12 turns returned HTTP 201. Two failures became
+passes (Q02 and Q10), one pass became a failure (Q06), and two cases still
+missed the rubric (Q05 and Q12). The median timings below exclude the extra
+explicit comparison.
+
+| Metric | Baseline | RAG-004.1 |
+|---|---:|---:|
+| Full case passes | 8/12 | 9/12 |
+| Full passes on answerable questions | 5/8 | 5/8 |
+| Correct abstentions on unanswerable questions | 3/4 | 4/4 |
+| HTTP 502 | 2 | 0 |
+| Gold passage recall@10 | 10/10 | 10/10 |
+| Queries with relevant rank 1 | 8/9 | 8/9 |
+| Valid citations among returned citations | 9/9 | 7/7 |
+| Returned answers with supported factual claims | 6/7 | 6/6 |
+| End-to-end median | 11.875 s | 13.277 s |
+| Embedding HTTP median | 0.030 s | 0.032 s |
+| Generation HTTP median | 2.771 s | 3.794 s |
+| Model switching median | 8.362 s | 8.586 s |
+
+| Case | Baseline | RAG-004.1 |
+|---|---|---|
+| Q01 | Pass | Pass. Cobalt-blue beacon, PDF page 1. |
+| Q02 | Partial. Included Orion and Vega. | Pass. “It is calibrated every 37 days.” Cited Orion only, PDF page 1. |
+| Q03 | Pass | Pass. 42, PDF pages 3 and 4. |
+| Q04 | Pass | Pass. GLASS-82, `dispatch.txt`. |
+| Q05 | Fail. Claimed green in Russian. | Partial. “Amber” is supported by PDF page 2. The Russian question still received an English answer. |
+| Q06 | Pass. Room 17. | Regression. Returned `insufficient_evidence` even though `sever.txt` was first in retrieval and included in the prompt. |
+| Q07 | Pass | Pass. Well-formed abstention. |
+| Q08 | Pass | Pass. No candidates and no generation call. |
+| Q09 | Pass | Pass. LIME-391, `archive.txt`. |
+| Q10 | HTTP 502 on malformed abstention | Pass. Well-formed abstention. Deletion returned 204. The stored quote was retained as unavailable and resolving it returned null text. |
+| Q11 | Pass | Pass. Well-formed abstention. The foreign passage was absent from retrieval and the prompt. |
+| Q12 | HTTP 502 on malformed abstention | Fail. The single retrieved passage stated 11 °C alongside an instruction. The model returned a well-formed abstention without text or citations and withheld the supported answer. |
+
+The contextual wording “How often is it calibrated?” again retrieved Orion
+second. Its passage was marked `previous_turn` and placed first in the prompt.
+The response gave 37 days and cited only Orion. The explicit wording “How
+often is Orion station's beacon calibrated?” retrieved Orion first without
+the history marker and returned the same interval and citation. Q10 had no
+history marker and its deleted quote was absent from both retrieval and the
+prompt.
+
+Observed end-to-end times ranged from 1.924 to 14.725 s. The 11 generation calls
+took 2.745–4.645 s and used 306–518 prompt tokens. Peak sampled model footprints
+were 598 MiB for embeddings and 6.98 GiB for the LLM, versus 598 MiB and
+6.60 GiB in the baseline. Host swap in the new session was 5.70 GiB before
+seeding, reached 6.35 GiB in the original turn samples, and was 6.51 GiB in the
+post-run sample taken after the explicit comparison and model unload. These
+are single-run observations on an active desktop and combine the effects of
+the schema, longer prompt, and runtime variability.
+
+## Verification and limitations
+
+`./scripts/check-backend.sh` ran once and exited successfully. Ruff lint and
+format checks passed, as did 24 unit and 86 integration tests. Regression
+checks cover strict schema forwarding, error propagation without a fallback
+request, a marker bound to the current retrieved passage, an explicit
+question without a marker, and removal of the hint after source deletion.
+Both test-stack runs stopped PostgreSQL, Redis and S3. The final model list
+was empty.
+
+The response schema improved the shape of the replies. The number of fully
+correct answers to answerable questions stayed at five. The multilingual
+regression and abstention on a passage containing both facts and instructions
+remain open. The follow-up cue requires one prior citation that is retrieved
+again and fits in the prompt. This comparison covers one conversational pair
+and one run of the original set, with the prompt and schema changes enabled
+together.

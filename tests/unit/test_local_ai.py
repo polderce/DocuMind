@@ -88,6 +88,36 @@ async def test_local_llm_rejects_token_limit_completion(settings: Settings) -> N
         await LocalLLM(client).generate("Name a color.")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [200, 400])
+async def test_local_llm_sends_strict_schema_without_fallback(
+    settings: Settings, status: int
+) -> None:
+    schema = {"type": "object", "additionalProperties": False}
+    payloads = []
+    content = '{"status":"insufficient_evidence"}'
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        payloads.append(json.loads(request.content))
+        return httpx.Response(
+            status, json={"choices": [{"message": {"content": content}}]}
+        )
+
+    client = LocalAIClient(settings, transport=httpx.MockTransport(handle))
+    llm = LocalLLM(client, response_schema=schema)
+    if status == 200:
+        assert await llm.generate("Is anything known?") == content
+    else:
+        with pytest.raises(LocalAIError, match="request failed"):
+            await llm.generate("Is anything known?")
+
+    (payload,) = payloads
+    assert payload["response_format"] == {
+        "type": "json_schema",
+        "json_schema": {"name": "rag_response", "strict": True, "schema": schema},
+    }
+
+
 def test_local_configuration_rejects_external_endpoint(
     settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:

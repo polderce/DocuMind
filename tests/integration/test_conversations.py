@@ -160,6 +160,31 @@ async def test_owner_isolation(ownership_client, corpus, ai):
     ai[0].assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    ("query", "mark_previous"),
+    [("What is its finish?", True), ("What is the cabinet's finish?", False)],
+)
+async def test_followup_marks_only_the_live_prior_citation(
+    ownership_client, corpus, ai, query, mark_previous
+):
+    client, (owner, _) = ownership_client
+    path = await create(client, owner)
+    previous = "What color is the cabinet?"
+    assert (await ask(client, owner, path, previous)).status_code == 201
+    assert (await ask(client, owner, path, query)).status_code == 201
+
+    prompt = last_prompt(ai[1])
+    assert set(prompt) == {"question", "passages"}
+    assert prompt["question"] == query
+    marked = [
+        passage["text"]
+        for passage in prompt["passages"]
+        if passage.get("previous_turn")
+    ]
+    assert marked == ([BLUE] if mark_previous else [])
+    ai[0].assert_awaited_with(query)
+
+
 @pytest.mark.parametrize("kind", ["knowledge_base", "collection"])
 async def test_followup_recomputes_eligibility_and_excludes_old_quotes(
     ownership_client, corpus, ai, kind
@@ -207,6 +232,7 @@ async def test_followup_recomputes_eligibility_and_excludes_old_quotes(
     assert prompt["passages"][0]["text"] == "The cabinet is silver."
     assert "previous_questions" not in prompt
     assert BLUE not in str(prompt)
+    assert all("previous_turn" not in passage for passage in prompt["passages"])
     assert response.json()["answer"]["citations"][0]["document_id"] == str(new_doc)
     historical = first.json()["answer"]
     historical["citations"][0]["available"] = False

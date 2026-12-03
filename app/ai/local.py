@@ -108,22 +108,31 @@ class LocalEmbedder:
 
 
 class LocalLLM:
-    def __init__(self, client: LocalAIClient) -> None:
+    def __init__(
+        self, client: LocalAIClient, *, response_schema: dict[str, object] | None = None
+    ) -> None:
         self._client = client
+        self._response_schema = response_schema
 
     async def generate(self, prompt: str) -> str:
-        response = await self._client._post(
-            "chat/completions",
-            {
-                "model": LLM_MODEL,
-                "messages": [{"role": "user", "content": prompt}],
-                "max_tokens": LLM_MAX_OUTPUT_TOKENS,
-                "stream": False,
-                "reasoning_effort": "none",
-                "chat_template_kwargs": {"enable_thinking": False},
-            },
-            _ChatResponse,
-        )
+        payload: dict[str, object] = {
+            "model": LLM_MODEL,
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": LLM_MAX_OUTPUT_TOKENS,
+            "stream": False,
+            "reasoning_effort": "none",
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+        if self._response_schema is not None:
+            payload["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "rag_response",
+                    "strict": True,
+                    "schema": self._response_schema,
+                },
+            }
+        response = await self._client._post("chat/completions", payload, _ChatResponse)
         choice = response.choices[0]
         if choice.finish_reason == "length":
             raise LocalAIError("Local AI reached the completion token limit.")
