@@ -14,6 +14,11 @@ environment without the `dev` group, run `uv sync --locked --no-dev --python 3.1
 Run the same sync command after pulling changes to the lockfile. `--locked`
 fails if the lockfile needs to be updated.
 
+## Web application
+
+See the [web setup guide](../web/README.md) for installing and running the
+Vite client, session behavior, and the isolated browser smoke test.
+
 ## Updating dependencies
 
 Declare runtime dependencies in `[project].dependencies` and development and

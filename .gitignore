@@ -222,3 +222,6 @@ __marimo__/
 # Local Compose and test environment credentials
 .env.infra
 .env.test
+
+# Local frontend screenshots
+/output/playwright/
