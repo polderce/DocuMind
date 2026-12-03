@@ -1,27 +1,24 @@
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
-
-
-class DocumentCreate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    filename: str = Field(max_length=50)
-    storage_path: str = Field(max_length=200)
-    content_type: str = Field(max_length=50)
-    file_size: int = Field(ge=0)
+from pydantic import BaseModel, ConfigDict, computed_field
 
 
 class DocumentResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
-    filename: str = Field(max_length=50)
-    storage_path: str = Field(max_length=200)
-    content_type: str = Field(max_length=50)
-    file_size: int = Field(ge=0)
-    status: str = Field(max_length=50)
-    error_message: str | None
+    knowledge_base_id: UUID
+    filename: str
+    content_type: str
+    file_size: int
+    status: Literal["pending", "processing", "completed", "failed"]
+    deletion_state: Literal["active", "deleting"] = "active"
     created_at: datetime
     updated_at: datetime
+
+    @computed_field
+    @property
+    def error_message(self) -> str | None:
+        return "Document processing failed" if self.status == "failed" else None

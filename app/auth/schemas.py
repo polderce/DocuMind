@@ -58,13 +58,3 @@ class TokenPair(BaseModel):
     expires_in: int
     refresh_token: str
     refresh_expires_at: datetime
-
-
-class ErrorDetail(BaseModel):
-    code: str
-    message: str
-    request_id: UUID
-
-
-class ErrorResponse(BaseModel):
-    error: ErrorDetail

@@ -1,5 +1,6 @@
 import logging
 from contextlib import asynccontextmanager
+from secrets import token_bytes
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
@@ -20,6 +21,15 @@ CLIENT_ID = "untrusted-client-id"
 DRIVER_MESSAGE = f"{RAW_ERROR} {FAKE_URL} {SQL} {PARAMETER}"
 
 
+def bearer_headers(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    from app.auth.security import issue_access_token, utc_now
+
+    key = token_bytes(32)
+    monkeypatch.setenv("AUTH_JWT_SECRET", key.hex())
+    token = issue_access_token(uuid4(), utc_now(), key)
+    return {"Authorization": f"Bearer {token}"}
+
+
 def assert_safe_failure(
     response: Response,
     caplog: pytest.LogCaptureFixture,
@@ -28,18 +38,30 @@ def assert_safe_failure(
     detail: str,
     method: str,
     route: str,
+    database_error: bool = True,
 ) -> str:
     assert response.status_code == status_code
-    assert response.json() == {"detail": detail}
     request_id = response.headers["X-Request-ID"]
+    if route == "/":
+        assert response.json() == {"detail": detail}
+    else:
+        code = "database_unavailable" if status_code == 503 else "internal_error"
+        assert response.json() == {
+            "error": {"code": code, "message": detail, "request_id": request_id}
+        }
     assert UUID(request_id).version == 4
     records = [record for record in caplog.records if record.name == "app.main"]
     assert len(records) == 1
     assert records[0].exc_info is None
-    assert records[0].getMessage() == (
-        f"database_failure request_id={request_id} method={method} "
-        f"route={route} status={status_code}"
-    )
+    if database_error:
+        assert records[0].getMessage() == (
+            f"database_failure request_id={request_id} method={method} "
+            f"route={route} status={status_code}"
+        )
+    else:
+        assert records[0].getMessage() == (
+            f"api_failure request_id={request_id} method={method} route={route}"
+        )
     for value in (RAW_ERROR, FAKE_URL, "fake-password", SQL, PARAMETER, CLIENT_ID):
         assert value not in str(response.headers)
         assert value not in response.text
@@ -58,6 +80,7 @@ async def test_connection_failure_is_safe(
     from app.db import base
     from app.main import app
 
+    headers = bearer_headers(monkeypatch)
     connect = AsyncMock(side_effect=error_type(DRIVER_MESSAGE))
     monkeypatch.setattr(asyncpg, "connect", connect)
     caplog.set_level(logging.DEBUG)
@@ -71,7 +94,9 @@ async def test_connection_failure_is_safe(
         request_ids = set()
         for path in ("/", "/documents/"):
             caplog.clear()
-            response = await client.get(path, headers={"X-Request-ID": CLIENT_ID})
+            response = await client.get(
+                path, headers=headers | {"X-Request-ID": CLIENT_ID}
+            )
             request_ids.add(
                 assert_safe_failure(
                     response,
@@ -92,6 +117,7 @@ async def test_connection_failure_is_safe(
         ("read", 503, "Database unavailable"),
         ("commit", 500, "Internal server error"),
         ("close", 503, "Database unavailable"),
+        ("unexpected", 500, "Internal server error"),
     ],
 )
 async def test_session_failure_is_safe(
@@ -104,17 +130,21 @@ async def test_session_failure_is_safe(
     from app.db import base
     from app.main import app
 
+    headers = bearer_headers(monkeypatch)
     connection = AsyncMock()
     session = AsyncMock(spec=AsyncSession)
+    session.get.return_value = SimpleNamespace(id=uuid4())
     isolation_check = AsyncMock()
     driver_error = RuntimeError(DRIVER_MESSAGE)
     connectivity_error = DBAPIError(
         SQL, (PARAMETER,), driver_error, connection_invalidated=True
     )
     if operation == "read":
-        session.get.side_effect = connectivity_error
+        session.scalar.side_effect = connectivity_error
     elif operation == "commit":
         session.commit.side_effect = IntegrityError(SQL, (PARAMETER,), driver_error)
+    elif operation == "unexpected":
+        session.scalar.side_effect = driver_error
 
     @asynccontextmanager
     async def open_connection():
@@ -140,19 +170,13 @@ async def test_session_failure_is_safe(
         transport=ASGITransport(app=app), base_url="http://testserver"
     ) as client:
         if operation == "commit":
-            method, route = "POST", "/documents/"
+            method, route = "POST", "/knowledge-bases"
             response = await client.post(
-                route,
-                json={
-                    "filename": PARAMETER,
-                    "storage_path": "test/sample.txt",
-                    "content_type": "text/plain",
-                    "file_size": 14,
-                },
+                route, json={"name": PARAMETER}, headers=headers
             )
-        elif operation == "read":
+        elif operation in {"read", "unexpected"}:
             method, route = "GET", "/documents/{document_id}"
-            response = await client.get(f"/documents/{uuid4()}")
+            response = await client.get(f"/documents/{uuid4()}", headers=headers)
         else:
             method, route = "GET", "/"
             response = await client.get(route)
@@ -164,4 +188,5 @@ async def test_session_failure_is_safe(
         detail=detail,
         method=method,
         route=route,
+        database_error=operation != "unexpected",
     )

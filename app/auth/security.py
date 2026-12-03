@@ -8,6 +8,8 @@ from argon2.exceptions import VerifyMismatchError
 from jwt import InvalidTokenError
 from starlette.concurrency import run_in_threadpool
 
+from app.core.http import ApiError
+
 ACCESS_LIFETIME = timedelta(minutes=10)
 REFRESH_LIFETIME = timedelta(days=30)
 ISSUER = "documind"
@@ -18,8 +20,9 @@ _hasher = PasswordHasher()
 _dummy_hash = _hasher.hash(os.urandom(32))
 
 
-class AuthUnavailable(Exception):
-    pass
+class AuthUnavailable(ApiError):
+    def __init__(self) -> None:
+        super().__init__(503, "auth_unavailable", "Authentication unavailable")
 
 
 def get_signing_key() -> bytes:

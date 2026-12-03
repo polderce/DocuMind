@@ -1,92 +1,174 @@
-from collections.abc import AsyncIterator
 from contextlib import aclosing
+from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 import pytest
-import pytest_asyncio
-from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete
+from sqlalchemy.exc import IntegrityError
+
+from tests.integration.test_auth import assert_error
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
-@pytest_asyncio.fixture
-async def document_payload(
-    migrated_database: None,
-) -> AsyncIterator[dict[str, str | int]]:
+async def create_base(client, headers) -> UUID:
+    response = await client.post(
+        "/knowledge-bases", json={"name": "Documents"}, headers=headers
+    )
+    assert response.status_code == 201
+    return UUID(response.json()["id"])
+
+
+def document_fields() -> dict[str, str | int]:
+    return {
+        "filename": "sample.txt",
+        "storage_path": f"smoke-tests/{uuid4()}.txt",
+        "content_type": "text/plain",
+        "file_size": 14,
+    }
+
+
+async def test_documents_are_visible_through_owned_knowledge_bases(
+    ownership_client,
+) -> None:
     from app.db.base import get_db
     from app.models import DocumentModel
 
-    storage_path = f"smoke-tests/{uuid4()}.txt"
-    try:
-        yield {
-            "filename": "smoke.txt",
-            "storage_path": storage_path,
-            "content_type": "text/plain",
-            "file_size": 14,
+    client, (owner, other) = ownership_client
+    first_base = await create_base(client, owner)
+    second_base = await create_base(client, owner)
+    foreign_base = await create_base(client, other)
+
+    created_at = datetime.now(UTC)
+    first, second, foreign = (
+        DocumentModel(
+            knowledge_base_id=base,
+            created_at=created_at,
+            status=state,
+            error_message="private processing details",
+            **document_fields(),
+        )
+        for base, state in (
+            (first_base, "pending"),
+            (second_base, "failed"),
+            (foreign_base, "completed"),
+        )
+    )
+    async with aclosing(get_db()) as sessions:
+        db = await anext(sessions)
+        db.add_all([first, second, foreign])
+        await db.commit()
+
+    response = await client.get("/documents/", headers=owner)
+    assert response.status_code == 200
+    results = response.json()
+    expected_ids = sorted([first.id, second.id], reverse=True)
+    assert [UUID(item["id"]) for item in results] == expected_ids
+    assert "private processing details" not in response.text
+    for doc, error in ((first, None), (second, "Document processing failed")):
+        result = next(item for item in results if item["id"] == str(doc.id))
+        assert set(result) == {
+            "id",
+            "knowledge_base_id",
+            "filename",
+            "content_type",
+            "file_size",
+            "status",
+            "error_message",
+            "deletion_state",
+            "created_at",
+            "updated_at",
         }
-    finally:
-        async with aclosing(get_db()) as sessions:
-            session = await anext(sessions)
-            await session.execute(
-                delete(DocumentModel).where(DocumentModel.storage_path == storage_path)
-            )
-            await session.commit()
+        assert result["knowledge_base_id"] == str(doc.knowledge_base_id)
+        assert result["status"] == doc.status
+        assert result["error_message"] == error
+        assert result["deletion_state"] == "active"
+        detail = await client.get(f"/documents/{doc.id}", headers=owner)
+        assert detail.status_code == 200
+        assert detail.json() == result
 
-
-async def test_documents_api(document_payload: dict[str, str | int]) -> None:
-    from app.main import app
-
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
-        response = await client.post("/documents/", json=document_payload)
-        assert response.status_code == 201
-        created = response.json()
-        document_id = UUID(created["id"])
-        assert {field: created[field] for field in document_payload} == document_payload
-        assert created["status"] == "pending"
-        assert created["error_message"] is None
-
-        response = await client.get(f"/documents/{document_id}")
-        assert response.status_code == 200
-        assert response.json() == created
-
-        response = await client.get(f"/documents/{uuid4()}")
-        assert response.status_code == 404
-        assert response.json() == {"detail": "Document not found"}
-
-        response = await client.get("/documents/invalid-uuid")
-        assert response.status_code == 422
-        error = response.json()["detail"][0]
-        assert (error["loc"], error["type"]) == (
-            ["path", "document_id"],
-            "uuid_parsing",
-        )
-
-        invalid_requests = (
-            (document_payload | {"file_size": -1}, "file_size", "greater_than_equal"),
-            (document_payload | {"status": "ready"}, "status", "extra_forbidden"),
-            (
-                {
-                    field: value
-                    for field, value in document_payload.items()
-                    if field != "filename"
-                },
-                "filename",
-                "missing",
+    response = await client.get("/documents/", headers=other)
+    assert response.status_code == 200
+    assert [item["id"] for item in response.json()] == [str(foreign.id)]
+    response = await client.get(
+        "/documents/", headers=owner, params={"knowledge_base_id": first_base}
+    )
+    assert response.status_code == 200
+    assert [item["id"] for item in response.json()] == [str(first.id)]
+    response = await client.get(
+        "/documents/", headers=owner, params={"limit": 1, "offset": 1}
+    )
+    assert response.status_code == 200
+    assert response.json() == [results[1]]
+    for missing_base in (foreign_base, uuid4()):
+        assert_error(
+            await client.get(
+                "/documents/", headers=owner, params={"knowledge_base_id": missing_base}
             ),
+            404,
+            "not_found",
         )
-        for payload, field, error_type in invalid_requests:
-            response = await client.post("/documents/", json=payload)
-            assert response.status_code == 422
-            error = response.json()["detail"][0]
-            assert (error["loc"], error["type"]) == (["body", field], error_type)
+    for missing_doc in (foreign.id, uuid4()):
+        assert_error(
+            await client.get(f"/documents/{missing_doc}", headers=owner),
+            404,
+            "not_found",
+        )
 
-        response = await client.get("/documents/")
-        assert response.status_code == 200
-        matching = [
-            document
-            for document in response.json()
-            if document["storage_path"] == document_payload["storage_path"]
-        ]
-        assert matching == [created]
+
+async def test_document_authentication_validation_and_legacy_post(ownership_client):
+    client, (owner, _) = ownership_client
+    for path in ("/documents/", f"/documents/{uuid4()}"):
+        for headers in ({}, {"Authorization": "Bearer invalid"}):
+            response = await client.get(path, headers=headers)
+            assert_error(response, 401, "invalid_access_token")
+            assert response.headers["WWW-Authenticate"] == "Bearer"
+    for params in (
+        {"limit": 0},
+        {"limit": 101},
+        {"offset": -1},
+        {"knowledge_base_id": "invalid"},
+    ):
+        assert_error(
+            await client.get("/documents/", headers=owner, params=params),
+            422,
+            "validation_error",
+        )
+    assert_error(
+        await client.get("/documents/invalid", headers=owner), 422, "validation_error"
+    )
+    assert (
+        await client.post("/documents/", headers=owner, json=document_fields())
+    ).status_code == 405
+
+
+async def test_ownership_foreign_keys_are_mandatory(ownership_client):
+    from app.db.base import get_db
+    from app.knowledge.models import KnowledgeBaseModel
+    from app.models import DocumentModel
+
+    client, (owner, _) = ownership_client
+    base_id = await create_base(client, owner)
+
+    async with aclosing(get_db()) as sessions:
+        db = await anext(sessions)
+        for record, sqlstate in (
+            (KnowledgeBaseModel(name="Missing owner"), "23502"),
+            (KnowledgeBaseModel(name="Unknown owner", owner_id=uuid4()), "23503"),
+            (DocumentModel(**document_fields()), "23502"),
+            (DocumentModel(knowledge_base_id=uuid4(), **document_fields()), "23503"),
+        ):
+            db.add(record)
+            with pytest.raises(IntegrityError) as failure:
+                await db.flush()
+            assert failure.value.orig.sqlstate == sqlstate
+            await db.rollback()
+
+        db.add(DocumentModel(knowledge_base_id=base_id, **document_fields()))
+        await db.commit()
+        with pytest.raises(IntegrityError) as failure:
+            await db.execute(
+                delete(KnowledgeBaseModel).where(KnowledgeBaseModel.id == base_id)
+            )
+        assert failure.value.orig.sqlstate == "23001"
+        await db.rollback()
