@@ -1,31 +1,62 @@
+import logging
+from collections.abc import Awaitable, Callable
 from typing import Annotated
-from uuid import UUID
+from uuid import UUID, uuid4
 
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.base import get_db
+from app.db.base import DatabaseFailure, get_db
 from app.models import DocumentModel
 from app.schemas.document import DocumentCreate, DocumentResponse
 
 app = FastAPI()
-DatabaseSession = Annotated[AsyncSession, Depends(get_db)]
+logger = logging.getLogger(__name__)
+DatabaseSession = Annotated[AsyncSession, Depends(get_db, scope="function")]
+
+
+@app.middleware("http")
+async def correlate_request(
+    request: Request, call_next: Callable[[Request], Awaitable[Response]]
+) -> Response:
+    request.state.request_id = str(uuid4())
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = request.state.request_id
+    return response
+
+
+@app.exception_handler(DatabaseFailure)
+async def handle_database_failure(
+    request: Request, error: DatabaseFailure
+) -> JSONResponse:
+    if error.unavailable:
+        status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        detail = "Database unavailable"
+    else:
+        status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
+        detail = "Internal server error"
+
+    route = request.scope.get("route")
+    logger.error(
+        "database_failure request_id=%s method=%s route=%s status=%d",
+        request.state.request_id,
+        request.method,
+        getattr(route, "path", "<unknown>"),
+        status_code,
+    )
+    return JSONResponse(status_code=status_code, content={"detail": detail})
 
 
 @app.get("/")
 async def root(db: DatabaseSession):
-    try:
-        await db.execute(text("SELECT 1"))
-        return {
-            "status": "success",
-            "message": "Hello World",
-            "database": "Connected successfully!",
-        }
-    except Exception as error:
-        raise HTTPException(
-            status_code=500, detail=f"Database connection failed: {error!s}"
-        ) from error
+    await db.execute(text("SELECT 1"))
+    return {
+        "status": "success",
+        "message": "Hello World",
+        "database": "Connected successfully!",
+    }
 
 
 @app.post(

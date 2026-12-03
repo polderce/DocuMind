@@ -91,6 +91,17 @@ The historical `pg-container` on port `5433` retains its existing volume
 and databases. The Compose development database starts empty before Alembic
 applies the schema.
 
+### API diagnostics
+
+The API generates an `X-Request-ID` for each handled request and includes it
+in the response. A database outage returns HTTP 503 with
+`{"detail": "Database unavailable"}`. Other database failures return HTTP 500
+with `{"detail": "Internal server error"}`. Find the corresponding
+`database_failure` event using the response's request ID. The event also
+includes the HTTP method, route template, and status code. The API engine and
+pool suppress their own logs, and the diagnostic omits SQL, parameter values,
+credentials, and exception details.
+
 ### On-demand testing
 
 Create a private `.env.test` once. The endpoint values are required and pinned
@@ -134,7 +145,9 @@ pytest selects test mode automatically. Before integration fixtures run, it
 checks the PostgreSQL identity and pgvector, authenticates to the dedicated
 Redis ACL user, and verifies the private S3 bucket namespace. The integration
 suite applies the existing Alembic revisions and exercises the documents API
-against the real test database. Alembic and application sessions independently
+against the real test database. Diagnostic regressions simulate connection,
+query, commit, and session cleanup failures without making network calls or
+writes. Alembic and application sessions independently
 verify isolation before database writes. The smoke test removes the row it
 creates. Future fixtures that dispatch jobs or access objects must complete
 `verify_test_isolation` before those operations.
