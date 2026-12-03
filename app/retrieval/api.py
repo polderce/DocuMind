@@ -3,10 +3,9 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
-from app.ai.local import LocalAIClient, LocalAIError, LocalEmbedder
+from app.ai.local import LocalAIError, LocalEmbedder, local_ai_client
 from app.ai.providers import EmbeddingProvider
 from app.auth.api import CurrentUser
-from app.core.config import get_settings
 from app.core.http import (
     RESOURCE_ERRORS,
     ApiError,
@@ -27,7 +26,7 @@ router = APIRouter(
 
 @cache
 def retrieval_embedder() -> EmbeddingProvider:
-    return LocalEmbedder(LocalAIClient(get_settings()))
+    return LocalEmbedder(local_ai_client())
 
 
 @router.post("/search", responses={409: {"model": ErrorResponse}})

@@ -1,6 +1,7 @@
+from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import Float, bindparam
+from sqlalchemy import Float, Select, bindparam
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.http import ApiError
@@ -31,6 +32,24 @@ async def require_active_scope(
         )
 
 
+def _eligible_chunks(
+    owner_id: UUID, scope: SearchScope
+) -> Select[tuple[DocumentModel, datetime | None]]:
+    query = (
+        active_documents()
+        .select_from(DocumentModel)
+        .join_from(DocumentModel, DocumentChunkModel)
+        .where(
+            KnowledgeBaseModel.owner_id == owner_id, DocumentModel.status == "completed"
+        )
+    )
+    if isinstance(scope, DocumentScope):
+        query = query.where(DocumentModel.id == scope.document_id)
+    elif isinstance(scope, KnowledgeBaseScope):
+        query = query.where(DocumentModel.knowledge_base_id == scope.knowledge_base_id)
+    return query
+
+
 async def nearest_chunks(
     db: AsyncSession,
     owner_id: UUID,
@@ -43,29 +62,29 @@ async def nearest_chunks(
     distance = chunk.embedding.op("<=>", return_type=Float)(vector).label(
         "cosine_distance"
     )
-    query = (
-        active_documents()
-        .select_from(DocumentModel)
-        .join_from(DocumentModel, chunk)
-        .where(
-            KnowledgeBaseModel.owner_id == owner_id, DocumentModel.status == "completed"
-        )
-        .with_only_columns(
-            chunk.id.label("chunk_id"),
-            chunk.document_id,
-            DocumentModel.knowledge_base_id,
-            DocumentModel.filename,
-            chunk.text,
-            chunk.ordinal,
-            chunk.page_number,
-            chunk.start_offset,
-            chunk.end_offset,
-            distance,
-        )
+    query = _eligible_chunks(owner_id, scope).with_only_columns(
+        chunk.id.label("chunk_id"),
+        chunk.document_id,
+        DocumentModel.knowledge_base_id,
+        DocumentModel.filename,
+        chunk.text,
+        chunk.ordinal,
+        chunk.page_number,
+        chunk.start_offset,
+        chunk.end_offset,
+        distance,
     )
-    if isinstance(scope, DocumentScope):
-        query = query.where(DocumentModel.id == scope.document_id)
-    elif isinstance(scope, KnowledgeBaseScope):
-        query = query.where(DocumentModel.knowledge_base_id == scope.knowledge_base_id)
     rows = await db.execute(query.order_by(distance, chunk.id).limit(limit))
     return [SearchHit.model_validate(row) for row in rows.mappings()]
+
+
+async def eligible_chunk_ids(
+    db: AsyncSession, owner_id: UUID, scope: SearchScope, chunk_ids: set[UUID]
+) -> set[UUID]:
+    chunk = DocumentChunkModel
+    query = (
+        _eligible_chunks(owner_id, scope)
+        .with_only_columns(chunk.id)
+        .where(chunk.id.in_(chunk_ids))
+    )
+    return set(await db.scalars(query))

@@ -1,10 +1,16 @@
 from asyncio import Lock
+from functools import cache
 from typing import Annotated
 
 import httpx
 from pydantic import BaseModel, Field, ValidationError
 
-from app.core.config import MAX_EMBEDDING_CHUNK_BYTES, IsolatedTestSettings, Settings
+from app.core.config import (
+    MAX_EMBEDDING_CHUNK_BYTES,
+    IsolatedTestSettings,
+    Settings,
+    get_settings,
+)
 
 EMBEDDING_MODEL = "text-embedding-qwen3-embedding-0.6b"
 EMBEDDING_DIMENSIONS = 1024
@@ -14,6 +20,7 @@ QUERY_INSTRUCTION = (
 QUERY_PREFIX = f"Instruct: {QUERY_INSTRUCTION}\nQuery: "
 MAX_QUERY_BYTES = MAX_EMBEDDING_CHUNK_BYTES - len(QUERY_PREFIX.encode("utf-8"))
 LLM_MODEL = "qwen/qwen3.5-9b"
+LLM_CONTEXT_TOKENS = 4096
 LLM_MAX_OUTPUT_TOKENS = 512
 
 
@@ -38,6 +45,7 @@ class _Message(BaseModel):
 
 class _Choice(BaseModel):
     message: _Message
+    finish_reason: str | None = None
 
 
 class _ChatResponse(BaseModel):
@@ -116,7 +124,15 @@ class LocalLLM:
             },
             _ChatResponse,
         )
-        content = response.choices[0].message.content
+        choice = response.choices[0]
+        if choice.finish_reason == "length":
+            raise LocalAIError("Local AI reached the completion token limit.")
+        content = choice.message.content
         if not content.strip():
             raise LocalAIError("Local AI returned an empty completion.")
         return content
+
+
+@cache
+def local_ai_client() -> LocalAIClient:
+    return LocalAIClient(get_settings())

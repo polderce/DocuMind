@@ -71,6 +71,23 @@ async def test_local_llm_returns_only_answer(settings: Settings) -> None:
     assert await llm.generate("Name a color.") == "Blue."
 
 
+@pytest.mark.asyncio
+async def test_local_llm_rejects_token_limit_completion(settings: Settings) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {"message": {"content": "Blue."}, "finish_reason": "length"}
+                ]
+            },
+        )
+
+    client = LocalAIClient(settings, transport=httpx.MockTransport(handle))
+    with pytest.raises(LocalAIError, match="completion token limit"):
+        await LocalLLM(client).generate("Name a color.")
+
+
 def test_local_configuration_rejects_external_endpoint(
     settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:

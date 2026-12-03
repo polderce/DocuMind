@@ -35,10 +35,11 @@ async def search(client, headers, scope, *, query="synthetic question", limit=10
     )
 
 
-async def add_chunk(db, document, first, second, *, ordinal=0):
+async def add_chunk(
+    db, document, first, second, *, ordinal=0, passage="Synthetic evidence"
+):
     from app.models import DocumentChunkModel
 
-    passage = "Synthetic evidence"
     chunk = DocumentChunkModel(
         document_id=document.id,
         ordinal=ordinal,
