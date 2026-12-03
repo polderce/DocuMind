@@ -10,6 +10,14 @@ include PDF and TXT upload, text extraction and chunking, embedding generation,
 vector storage with pgvector, semantic search, and LLM-backed
 retrieval-augmented generation (RAG).
 
+Use these documents as sources of project context:
+
+- [Software Requirements Specification](docs/requirements.md) for product scope
+  and acceptance criteria.
+- [System Architecture](docs/architecture.md) and [accepted ADRs](docs/adr/)
+  for architecture, module boundaries, and deferred technical decisions.
+- [Roadmap](docs/roadmap.md) for release sequencing and task dependencies.
+
 ## 2. Technology Stack
 
 Python, FastAPI, Pydantic and Pydantic Settings, async SQLAlchemy with asyncpg,
