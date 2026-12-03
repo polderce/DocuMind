@@ -1,6 +1,6 @@
 {
   "name": "documind-web",
-  "version": "0.1.0",
+  "version": "1.0.1",
   "private": true,
   "type": "module",
   "engines": { "node": "^22.13.0 || ^24.0.0" },

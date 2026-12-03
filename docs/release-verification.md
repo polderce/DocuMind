@@ -66,3 +66,25 @@ guards rejected five downgrades. The final gate passed on fresh volumes
 without changing the assertions or migrations. The documented browser
 procedure now uses a separate Compose project. The verification services
 were stopped, and `lms ps` confirmed that the models were unloaded.
+
+## Exploratory manual acceptance
+
+The project owner reported the following observations from manual use of
+the release baseline. They reflect the examples tried in an exploratory
+session. The [RAG-004 and RAG-004.1 results](evaluation.md#rag-004-conversational-rag-evaluation)
+remain the recorded RAG evaluations.
+
+| Area | Observations |
+|---|---|
+| Ingestion and extraction | PDF and TXT ingestion worked. Text was extracted from Russian-language documents. |
+| Language | Asking and answering in Russian worked. Translation into English worked on the example tried. System abstention messages remained in English. |
+| Retrieval scope | Document-scoped retrieval returned the selected source. Single-document scope improved some answers observed during the session. |
+| Insufficient evidence | The system appropriately abstained when information was missing. It also abstained on some answerable questions. Requests containing multiple questions sometimes produced abstentions. |
+| Arithmetic | Some arithmetic answers were incorrect despite valid citations. |
+
+This session was exploratory and did not use a controlled benchmark
+protocol. It does not isolate the effects of model size, quantization,
+available RAM, retrieval, or prompt design. Citation validation establishes
+that a reference points to an eligible passage provided to the model.
+Factual support and mathematical correctness still require checking the
+answer against the source.

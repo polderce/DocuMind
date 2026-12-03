@@ -52,7 +52,7 @@ and credentials.
 
 Both stacks use the same pinned PostgreSQL 18 image with pgvector. Each stack
 has a dedicated `postgres18` volume mounted at `/var/lib/postgresql`. Redis runs
-from the official Alpine image. [SeaweedFS](https://github.com/seaweedfs/seaweedfs/tree/4.56)
+from the official Alpine image. [SeaweedFS](https://github.com/seaweedfs/seaweedfs/releases/tag/4.56)
 provides the S3 API in a single `weed mini` container, with an Apache-2.0
 license and a native [Linux ARM64 image](https://hub.docker.com/r/chrislusf/seaweedfs/tags).
 Its local private buckets require no hosted account. Use path-style S3

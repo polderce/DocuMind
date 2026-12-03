@@ -1,5 +1,7 @@
 # DocuMind
 
+English · [Русский](README.ru.md)
+
 DocuMind is a local-first, multi-user document workspace. It turns private,
 text-bearing PDFs and UTF-8 text files into searchable passages and answers
 questions with citations that link back to the source.
