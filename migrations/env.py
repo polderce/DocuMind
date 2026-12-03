@@ -5,6 +5,7 @@ from alembic import context
 from sqlalchemy import pool
 from sqlalchemy.ext.asyncio import create_async_engine
 
+import app.auth.models
 import app.models  # noqa: F401 - register models with Base.metadata.
 from app.core.config import IsolatedTestSettings, TestIsolationError, get_settings
 from app.core.isolation import PROBE_TIMEOUT, verify_test_isolation

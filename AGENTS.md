@@ -17,6 +17,8 @@ Use these documents as sources of project context:
 - [System Architecture](docs/architecture.md) and [accepted ADRs](docs/adr/)
   for architecture, module boundaries, and deferred technical decisions.
 - [Roadmap](docs/roadmap.md) for release sequencing and task dependencies.
+- [Backend API Contracts](docs/api-contracts.md) for approved v0.2.0 API,
+  authentication, and ownership migration contracts.
 
 ## 2. Technology Stack
 

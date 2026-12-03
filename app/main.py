@@ -8,11 +8,23 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth.api import (
+    AuthError,
+    AuthRoute,
+    auth_error_response,
+    handle_auth_error,
+    handle_auth_unavailable,
+)
+from app.auth.api import router as auth_router
+from app.auth.security import AuthUnavailable
 from app.db.base import DatabaseFailure, get_db
 from app.models import DocumentModel
 from app.schemas.document import DocumentCreate, DocumentResponse
 
 app = FastAPI()
+app.include_router(auth_router)
+app.add_exception_handler(AuthError, handle_auth_error)
+app.add_exception_handler(AuthUnavailable, handle_auth_unavailable)
 logger = logging.getLogger(__name__)
 DatabaseSession = Annotated[AsyncSession, Depends(get_db, scope="function")]
 
@@ -46,6 +58,9 @@ async def handle_database_failure(
         getattr(route, "path", "<unknown>"),
         status_code,
     )
+    if isinstance(route, AuthRoute):
+        code = "database_unavailable" if error.unavailable else "internal_error"
+        return auth_error_response(request, AuthError(status_code, code, detail))
     return JSONResponse(status_code=status_code, content={"detail": detail})
 
 

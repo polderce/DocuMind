@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 from sqlalchemy.orm import DeclarativeBase
+from sqlalchemy.pool import NullPool
 
 from app.core.config import IsolatedTestSettings, TestIsolationError, get_settings
 from app.core.isolation import PROBE_TIMEOUT, verify_test_isolation
@@ -23,6 +24,8 @@ _engine = create_async_engine(
     hide_parameters=True,
     logging_name="documind_api",
     pool_logging_name="documind_api",
+    # Tests use separate event loops and must verify each new connection.
+    poolclass=NullPool if is_test else None,
     connect_args={"timeout": PROBE_TIMEOUT} if is_test else {},
 )
 # The engine can log SQL at INFO and the pool can log raw exceptions on cleanup.
