@@ -1,0 +1,67 @@
+name: Backend CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality-gate:
+    name: Backend quality gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv and select Python 3.14
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: '0.13.0'
+          python-version: '3.14'
+          enable-cache: false
+
+      - name: Create isolated test configuration
+        id: test-config
+        run: |
+          umask 077
+          set -o noclobber
+          postgres_password="$(openssl rand -hex 24)"
+          redis_password="$(openssl rand -hex 24)"
+          s3_secret_key="$(openssl rand -hex 24)"
+          printf '::add-mask::%s\n' "$postgres_password" "$redis_password" "$s3_secret_key"
+          {
+            printf '%s\n' \
+              'DOCUMIND_ENV=test' \
+              'TEST_POSTGRES_TARGET=127.0.0.1:5434/documind_test' \
+              'TEST_REDIS_ENDPOINT=127.0.0.1:6380' \
+              'TEST_S3_ENDPOINT=http://127.0.0.1:8334' \
+              'TEST_S3_BUCKET=documind-test'
+            printf 'TEST_POSTGRES_PASSWORD=%s\n' "$postgres_password"
+            printf 'TEST_REDIS_PASSWORD=%s\n' "$redis_password"
+            printf 'TEST_S3_SECRET_KEY=%s\n' "$s3_secret_key"
+          } > .env.test
+
+      - name: Run backend quality gate
+        env:
+          UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
+        run: ./scripts/check-backend.sh
+
+      - name: Remove isolated test resources
+        if: ${{ always() && steps.test-config.outcome == 'success' }}
+        run: |
+          trap 'rm -f -- .env.test' EXIT
+          docker compose -p documind-test -f compose.test.yaml --env-file .env.test down --volumes

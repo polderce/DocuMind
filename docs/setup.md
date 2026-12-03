@@ -156,3 +156,28 @@ The test project's `postgres18` volume is independent of any earlier
 PostgreSQL 16 volume. Keep the credentials for retained volumes because
 initial credentials and SQL apply only when the PostgreSQL data directory
 is empty.
+
+## Continuous integration
+
+The [Backend CI workflow](../.github/workflows/backend.yml) runs on pushes to
+`main` and pull requests targeting `main`. New runs cancel in-progress runs
+for the same ref. Its single job uses a standard GitHub-hosted `ubuntu-24.04`
+runner (`linux/amd64`), which is free for public repositories and uses the
+included Actions minutes for private repositories. Keep the GitHub Actions
+budget at zero if the repository is private and must stay within its free
+allowance. The PostgreSQL/pgvector, Redis, and SeaweedFS images in
+`compose.test.yaml` all publish `linux/amd64` manifests.
+
+The job selects Python 3.14 with uv and runs `./scripts/check-backend.sh`.
+The script uses the committed `uv.lock` with `--locked` and propagates any
+failed check. uv uses a writable cache under the runner's temporary directory
+with GitHub cache persistence disabled. If the default uv cache is inaccessible
+locally, run the gate with a writable directory selected via `UV_CACHE_DIR`.
+
+Each job generates and masks fresh test-only credentials in a private
+`.env.test`. The gate starts the isolated PostgreSQL, Redis, and S3 stack and
+verifies its identity before integration tests can write. AI tests use the
+existing deterministic doubles and require neither LM Studio nor external
+AI APIs. The final workflow step removes the test containers, network,
+volumes, and credentials after success or failure. GitHub discards the runner
+VM when the job ends, including when a run is cancelled.
