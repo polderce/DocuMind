@@ -18,3 +18,11 @@ dev = [
     "pytest-asyncio",
     "ruff>=0.17.0",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--strict-config", "--strict-markers"]
+markers = ["integration: requires isolated PostgreSQL, Redis, and S3 services"]
+asyncio_mode = "strict"
+asyncio_default_fixture_loop_scope = "function"
+asyncio_default_test_loop_scope = "function"

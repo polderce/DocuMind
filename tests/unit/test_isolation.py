@@ -23,6 +23,9 @@ def _environment() -> dict[str, str]:
 
 
 class SettingsIsolationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        get_settings.cache_clear()
+
     def tearDown(self) -> None:
         get_settings.cache_clear()
 

@@ -139,7 +139,7 @@ async def verify_test_isolation(
     await asyncio.to_thread(_check_s3, settings)
 
 
-async def _verify_from_cli() -> None:
+async def verify_test_environment() -> None:
     settings = get_settings()
     if not isinstance(settings, IsolatedTestSettings):
         raise TestIsolationError("Set DOCUMIND_ENV=test to verify test infrastructure.")
@@ -179,7 +179,7 @@ if __name__ == "__main__":
                 )
             print("Test settings validated.")
         else:
-            asyncio.run(_verify_from_cli())
+            asyncio.run(verify_test_environment())
             print("Test PostgreSQL, pgvector, Redis and S3 identities verified.")
     except TestIsolationError as error:
         raise SystemExit(str(error)) from None

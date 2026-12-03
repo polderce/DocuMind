@@ -116,29 +116,30 @@ independently of development credentials.
 )
 ```
 
-Validate configuration, start the dedicated Compose project, and verify all
-three live services before applying the existing Alembic revisions.
+Run the complete backend quality gate from the repository root with Docker
+running and `.env.test` configured.
 
 ```sh
-DOCUMIND_ENV=test uv run --env-file .env.test python -m app.core.isolation --config-only &&
-  docker compose -p documind-test -f compose.test.yaml --env-file .env.test up -d --wait &&
-  DOCUMIND_ENV=test uv run --env-file .env.test python -m app.core.isolation &&
-  DOCUMIND_ENV=test uv run --env-file .env.test alembic upgrade head
+./scripts/check-backend.sh
 ```
 
-The live preflight verifies the PostgreSQL database, role and initialization
-marker, a pgvector distance query, the authenticated Redis ACL user, and the
-private S3 bucket namespace using a signed bucket listing. Test-mode database
-sessions and Alembic independently verify service identities before handing
-control to application or migration code. Test migrations require online
-verification. pytest selects test mode automatically. Future fixtures that
-dispatch jobs or access objects must complete `verify_test_isolation` with
-dedicated test settings before those operations.
+The script runs Ruff lint and format checks and the unit suite, validates
+`.env.test` before starting Docker services, and runs the integration suite.
+It stops the test services on exit and retains their volumes and credentials.
+For unit-only work, `uv run --locked pytest tests/unit` runs the isolation
+regressions and the deterministic embedding and LLM doubles without live
+services, LM Studio, or external APIs.
 
-Run the FND-002 regression checks with `uv run pytest tests/test_isolation.py`.
-They require no live services. To stop the on-demand stack and retain its
-volumes, run `docker compose -p documind-test -f compose.test.yaml --env-file .env.test stop`.
-Keep the credentials for the retained volumes. PostgreSQL applies its initial
-credentials and initialization SQL only when its data directory is empty.
-The new `postgres18` volumes are independent of any earlier PostgreSQL 16
-volumes, which can remain in place.
+pytest selects test mode automatically. Before integration fixtures run, it
+checks the PostgreSQL identity and pgvector, authenticates to the dedicated
+Redis ACL user, and verifies the private S3 bucket namespace. The integration
+suite applies the existing Alembic revisions and exercises the documents API
+against the real test database. Alembic and application sessions independently
+verify isolation before database writes. The smoke test removes the row it
+creates. Future fixtures that dispatch jobs or access objects must complete
+`verify_test_isolation` before those operations.
+
+The test project's `postgres18` volume is independent of any earlier
+PostgreSQL 16 volume. Keep the credentials for retained volumes because
+initial credentials and SQL apply only when the PostgreSQL data directory
+is empty.
