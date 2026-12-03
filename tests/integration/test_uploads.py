@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
-import pytest_asyncio
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from sqlalchemy import select
@@ -15,33 +14,8 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tests.integration.test_auth import assert_error
-from tests.integration.test_documents import create_base
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
-
-
-@pytest_asyncio.fixture
-async def uploads(ownership_client):
-    from app.documents.storage import get_storage
-    from app.documents.uploads import document_session
-    from app.models import DocumentModel
-
-    client, (owner, other) = ownership_client
-    base = await create_base(client, owner)
-    storage = get_storage()
-    try:
-        yield client, owner, other, base, f"/knowledge-bases/{base}/documents", storage
-    finally:
-        async with document_session() as db:
-            keys = (
-                await db.scalars(
-                    select(DocumentModel.object_key).where(
-                        DocumentModel.knowledge_base_id == base
-                    )
-                )
-            ).all()
-        for key in keys:
-            await storage.delete(key)
 
 
 def pdf_bytes(*, pages: int = 1, text: bool = False, encrypted: bool = False) -> bytes:

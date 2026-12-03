@@ -140,11 +140,11 @@ async def test_session_failure_is_safe(
         SQL, (PARAMETER,), driver_error, connection_invalidated=True
     )
     if operation == "read":
-        session.scalar.side_effect = connectivity_error
+        session.execute.side_effect = connectivity_error
     elif operation == "commit":
         session.commit.side_effect = IntegrityError(SQL, (PARAMETER,), driver_error)
     elif operation == "unexpected":
-        session.scalar.side_effect = driver_error
+        session.execute.side_effect = driver_error
 
     @asynccontextmanager
     async def open_connection():
@@ -177,6 +177,7 @@ async def test_session_failure_is_safe(
         elif operation in {"read", "unexpected"}:
             method, route = "GET", "/documents/{document_id}"
             response = await client.get(f"/documents/{uuid4()}", headers=headers)
+            session.execute.assert_awaited_once()
         else:
             method, route = "GET", "/"
             response = await client.get(route)

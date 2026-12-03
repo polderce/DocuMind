@@ -78,3 +78,28 @@ async def ownership_client(
             )
             await db.execute(delete(UserModel).where(UserModel.id.in_(users)))
             await db.commit()
+
+
+@pytest_asyncio.fixture
+async def uploads(ownership_client):
+    from app.documents.storage import get_storage
+    from app.documents.uploads import document_session
+    from app.models import DocumentModel
+    from tests.integration.test_documents import create_base
+
+    client, (owner, other) = ownership_client
+    base = await create_base(client, owner)
+    storage = get_storage()
+    try:
+        yield client, owner, other, base, f"/knowledge-bases/{base}/documents", storage
+    finally:
+        async with document_session() as db:
+            keys = (
+                await db.scalars(
+                    select(DocumentModel.object_key).where(
+                        DocumentModel.knowledge_base_id == base
+                    )
+                )
+            ).all()
+        for key in keys:
+            await storage.delete(key)

@@ -1,9 +1,9 @@
 import logging
 from collections.abc import Sequence
+from datetime import datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Request, Response
-from sqlalchemy import Select, select
 
 from app.auth.api import CurrentUser
 from app.core.config import get_settings
@@ -16,12 +16,13 @@ from app.core.http import (
     Limit,
     Offset,
 )
+from app.deletion import delete_document
 from app.documents.download import DocumentDownload, close_body
 from app.documents.intake import read_upload
+from app.documents.queries import owned_documents, require_owned_document
 from app.documents.storage import StorageError, get_storage
 from app.documents.uploads import persist_upload, upload_unavailable
-from app.knowledge.models import KnowledgeBaseModel
-from app.knowledge.queries import owned_bases, require_owned_base
+from app.knowledge.queries import require_active_base, require_owned_base
 from app.models import DocumentModel
 from app.schemas.document import DocumentResponse
 
@@ -41,12 +42,20 @@ upload_router = APIRouter(
 )
 
 
-def owned_documents(owner_id: UUID) -> Select[tuple[DocumentModel]]:
-    base_ids = owned_bases(owner_id).with_only_columns(KnowledgeBaseModel.id)
-    return select(DocumentModel).where(
-        DocumentModel.knowledge_base_id.in_(base_ids),
-        DocumentModel.accepted_at.is_not(None),
-    )
+def document_response(
+    document: DocumentModel, base_marker: datetime | None = None
+) -> DocumentResponse:
+    response = DocumentResponse.model_validate(document)
+    if base_marker is not None or document.deletion_started_at is not None:
+        return response.model_copy(update={"deletion_state": "deleting"})
+    return response
+
+
+def require_active_document(
+    document: DocumentModel, base_marker: datetime | None
+) -> None:
+    if base_marker is not None or document.deletion_started_at is not None:
+        raise ApiError(409, "deletion_in_progress", "Deletion in progress")
 
 
 @router.get("/", response_model=list[DocumentResponse])
@@ -56,30 +65,33 @@ async def list_documents(
     knowledge_base_id: UUID | None = None,
     limit: Limit = 50,
     offset: Offset = 0,
-) -> Sequence[DocumentModel]:
+) -> Sequence[DocumentResponse]:
     query = owned_documents(user.id)
     if knowledge_base_id is not None:
         await require_owned_base(db, user.id, knowledge_base_id)
         query = query.where(DocumentModel.knowledge_base_id == knowledge_base_id)
-    return (
-        await db.scalars(
-            query.order_by(DocumentModel.created_at.desc(), DocumentModel.id.desc())
-            .limit(limit)
-            .offset(offset)
-        )
-    ).all()
+    rows = await db.execute(
+        query.order_by(DocumentModel.created_at.desc(), DocumentModel.id.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    return [document_response(document, base_marker) for document, base_marker in rows]
 
 
 @router.get("/{document_id}", response_model=DocumentResponse)
 async def read_document(
     document_id: UUID, user: CurrentUser, db: DatabaseSession
-) -> DocumentModel:
-    document = await db.scalar(
-        owned_documents(user.id).where(DocumentModel.id == document_id)
-    )
-    if document is None:
-        raise ApiError(404, "not_found", "Document not found")
-    return document
+) -> DocumentResponse:
+    return document_response(*await require_owned_document(db, user.id, document_id))
+
+
+@router.delete(
+    "/{document_id}", status_code=204, responses={409: {"model": ErrorResponse}}
+)
+async def remove_document(
+    document_id: UUID, request: Request, user: CurrentUser
+) -> None:
+    await delete_document(user.id, document_id, request.state.request_id)
 
 
 @upload_router.post(
@@ -88,6 +100,7 @@ async def read_document(
     response_model=DocumentResponse,
     responses={
         202: {"headers": {"Location": {"schema": {"type": "string"}}}},
+        409: {"model": ErrorResponse},
         413: {"model": ErrorResponse},
         415: {"model": ErrorResponse},
     },
@@ -114,7 +127,7 @@ async def upload_document(
     db: DatabaseSession,
 ) -> DocumentResponse:
     owner_id = user.id
-    await require_owned_base(db, owner_id, knowledge_base_id)
+    require_active_base(await require_owned_base(db, owner_id, knowledge_base_id))
     await db.rollback()
 
     try:
@@ -147,13 +160,20 @@ async def upload_document(
                 mime: {"schema": {"type": "string", "format": "binary"}}
                 for mime in ("application/pdf", "text/plain")
             }
-        }
+        },
+        409: {"model": ErrorResponse},
     },
 )
 async def download_document(
     document_id: UUID, request: Request, user: CurrentUser, db: DatabaseSession
 ) -> Response:
-    document = await read_document(document_id, user, db)
+    document, base_marker = await require_owned_document(db, user.id, document_id)
+    require_active_document(document, base_marker)
+    # Hold a shared base lock through S3 open. Deletion takes it exclusively
+    # before marking either resource. The open stream can finish independently.
+    await require_owned_base(db, user.id, document.knowledge_base_id, read_lock=True)
+    document, base_marker = await require_owned_document(db, user.id, document_id)
+    require_active_document(document, base_marker)
     request_id = request.state.request_id
     try:
         stored = await get_storage().open(document.object_key)

@@ -3,14 +3,14 @@ from contextlib import asynccontextmanager
 from uuid import UUID, uuid4
 
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.http import ApiError
 from app.db.base import DatabaseFailure, get_db
 from app.documents.intake import Upload
+from app.documents.queries import locked_document
 from app.documents.storage import ObjectStorage, StorageError
 from app.knowledge.models import KnowledgeBaseModel
-from app.knowledge.queries import require_owned_base
+from app.knowledge.queries import require_active_base, require_owned_base
 from app.models import DocumentModel
 from app.models.document import get_utc_now
 
@@ -24,26 +24,13 @@ def upload_unavailable() -> ApiError:
     return ApiError(503, "upload_unavailable", "Upload unavailable")
 
 
-async def locked_document(
-    db: AsyncSession, base_id: UUID, document_id: UUID
-) -> DocumentModel | None:
-    return await db.scalar(
-        select(DocumentModel)
-        .where(
-            DocumentModel.id == document_id,
-            DocumentModel.knowledge_base_id == base_id,
-        )
-        .with_for_update()
-    )
-
-
 async def cleanup_upload(
     storage: ObjectStorage, base_id: UUID, document_id: UUID
 ) -> DocumentModel | None:
     """Resolve the current database state before any object cleanup."""
     async with document_session() as db:
         base = await db.scalar(
-            select(KnowledgeBaseModel.id)
+            select(KnowledgeBaseModel)
             .where(KnowledgeBaseModel.id == base_id)
             .with_for_update()
         )
@@ -52,6 +39,11 @@ async def cleanup_upload(
         document = await locked_document(db, base_id, document_id)
         if document is None or document.accepted_at is not None:
             return document
+        if (
+            base.deletion_started_at is not None
+            or document.deletion_started_at is not None
+        ):
+            return None
 
         # A failed delete leaves the persisted key available for a later retry.
         await storage.delete(document.object_key)
@@ -69,7 +61,9 @@ async def persist_upload(
     document_id = uuid4()
     try:
         async with document_session() as db:
-            await require_owned_base(db, owner_id, base_id, lock=True)
+            require_active_base(
+                await require_owned_base(db, owner_id, base_id, lock=True)
+            )
             db.add(
                 DocumentModel(
                     id=document_id,
@@ -87,7 +81,9 @@ async def persist_upload(
 
     try:
         async with document_session() as db:
-            await require_owned_base(db, owner_id, base_id, lock=True)
+            require_active_base(
+                await require_owned_base(db, owner_id, base_id, lock=True)
+            )
             document = await locked_document(db, base_id, document_id)
             if document is None:
                 raise upload_unavailable()

@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from typing import Literal
 from uuid import UUID, uuid4
 
 from sqlalchemy import DateTime, ForeignKey, Index, String
@@ -26,3 +27,10 @@ class KnowledgeBaseModel(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, onupdate=utc_now
     )
+    deletion_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+
+    @property
+    def deletion_state(self) -> Literal["active", "deleting"]:
+        return "deleting" if self.deletion_started_at is not None else "active"
