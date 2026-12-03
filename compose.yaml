@@ -1,0 +1,64 @@
+name: documind-dev
+
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.7-pg18-trixie@sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa
+    environment:
+      POSTGRES_DB: documind
+      POSTGRES_USER: documind_dev
+      POSTGRES_PASSWORD: ${DEV_POSTGRES_PASSWORD:?Set DEV_POSTGRES_PASSWORD}
+    ports:
+      - "127.0.0.1:5435:5432"
+    volumes:
+      - postgres18:/var/lib/postgresql
+      - ./infra/enable-vector.sql:/docker-entrypoint-initdb.d/10-vector.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "documind_dev", "-d", "documind"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:8.6.8-alpine
+    environment:
+      REDIS_PASSWORD: ${DEV_REDIS_PASSWORD:?Set DEV_REDIS_PASSWORD}
+    command:
+      - sh
+      - -ec
+      - |
+        case "$$REDIS_PASSWORD" in *[!0-9a-f]*) exit 1 ;; esac
+        exec docker-entrypoint.sh redis-server - <<EOF
+        appendonly yes
+        requirepass $$REDIS_PASSWORD
+        EOF
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis:/data
+    healthcheck:
+      test: ["CMD-SHELL", 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -qx PONG']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  s3:
+    image: chrislusf/seaweedfs:4.56
+    command: ["mini", "-dir=/data", "-ip.bind=0.0.0.0", "-webdav=false", "-admin.ui=false", "-s3.autoCreateBucket=false"]
+    environment:
+      AWS_ACCESS_KEY_ID: documind-dev
+      AWS_SECRET_ACCESS_KEY: ${DEV_S3_SECRET_KEY:?Set DEV_S3_SECRET_KEY}
+      S3_BUCKET: documind-dev
+    ports:
+      - "127.0.0.1:8333:8333"
+    volumes:
+      - s3:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -S -O /dev/null http://127.0.0.1:8333/ 2>&1 | grep -q 'HTTP/1.1 403'"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  postgres18:
+  redis:
+  s3:

@@ -1,17 +1,14 @@
 import asyncio
-
 from logging.config import fileConfig
 
+from alembic import context
 from sqlalchemy import pool
-
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from alembic import context
-
-from app.core.config import settings
+import app.models  # noqa: F401 - register models with Base.metadata.
+from app.core.config import IsolatedTestSettings, TestIsolationError, get_settings
+from app.core.isolation import PROBE_TIMEOUT, verify_test_isolation
 from app.db.base import Base
-
-from app.models import DocumentModel
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
@@ -27,6 +24,7 @@ if config.config_file_name is not None:
 # from myapp import mymodel
 # target_metadata = mymodel.Base.metadata
 target_metadata = Base.metadata
+settings = get_settings()
 
 # other values from the config, defined by the needs of env.py,
 # can be acquired:
@@ -46,6 +44,9 @@ def run_migrations_offline() -> None:
     script output.
 
     """
+    if isinstance(settings, IsolatedTestSettings):
+        raise TestIsolationError("Offline test migrations cannot verify isolation.")
+
     url = settings.DATABASE_URL
     context.configure(
         url=url,
@@ -76,12 +77,19 @@ async def run_migrations_online() -> None:
     connectable = create_async_engine(
         url,
         poolclass=pool.NullPool,
+        connect_args={"timeout": PROBE_TIMEOUT}
+        if isinstance(settings, IsolatedTestSettings)
+        else {},
     )
 
-    async with connectable.connect() as connection:
-        await connection.run_sync(do_run_migrations_online)
-
-    await connectable.dispose()
+    try:
+        async with connectable.connect() as connection:
+            if isinstance(settings, IsolatedTestSettings):
+                await verify_test_isolation(connection, settings)
+                await connection.rollback()
+            await connection.run_sync(do_run_migrations_online)
+    finally:
+        await connectable.dispose()
 
 
 if context.is_offline_mode():
