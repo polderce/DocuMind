@@ -195,6 +195,15 @@ lms load qwen/qwen3.5-9b --context-length 4096 --parallel 1 --ttl 300
 lms unload qwen/qwen3.5-9b
 ```
 
+Set `EMBEDDING_CHUNK_BYTES` on the worker to tune passage size (default
+1536, allowed range 4–1984). Qwen's byte-level BPE uses at most one token per
+input UTF-8 byte; the maximum reserves 64 tokens in the verified 2048-token
+context. Passages are non-overlapping and prefer whitespace boundaries in
+the second half of a window. PDF chunks stay within one page. Page numbers
+are one-based; offsets are zero-based, end-exclusive character positions
+within extracted page text or decoded TXT. Chunks link to their private
+document and store 1024-dimensional vectors for cosine distance.
+
 The LLM adapter reserves up to 512 output tokens. Keep the prompt and chat
 template within the remaining 3584 tokens at the target context size. Share one
 `LocalAIClient` between the adapters so each process sends one request at a

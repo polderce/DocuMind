@@ -1,8 +1,10 @@
 """Start the single-slot document worker on macOS or Linux."""
 
 import asyncio
+from functools import cache
 from uuid import UUID
 
+from app.ai.local import LocalAIClient, LocalEmbedder
 from app.core.config import IsolatedTestSettings, TestIsolationError, get_settings
 from app.core.isolation import verify_test_environment
 from app.db.base import dispose_database_engine
@@ -12,9 +14,18 @@ from app.documents.processing import process_document
 runner = asyncio.Runner()
 
 
+@cache
+def worker_embedder() -> LocalEmbedder:
+    return LocalEmbedder(LocalAIClient(get_settings()))
+
+
 @celery_app.task(name=PROCESS_DOCUMENT)
 def consume_document(document_id: str, previous_attempts: int) -> None:
-    runner.run(process_document(UUID(document_id), previous_attempts))
+    runner.run(
+        process_document(
+            UUID(document_id), previous_attempts, embedder=worker_embedder()
+        )
+    )
 
 
 def main() -> None:

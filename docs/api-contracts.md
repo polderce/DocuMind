@@ -30,6 +30,7 @@ resource returns `404`. Refresh and logout authenticate with the refresh token.
 | `GET /documents/{doc}` | — | `200 Document` | `404` |
 | `POST /knowledge-bases/{kb}/documents` | `multipart/form-data` with one `file` part | `202 Document` with `status=pending` and `Location: /documents/{doc}` | `404`, `409 deletion_in_progress`, `413 file_too_large`, `415 unsupported_file`, `503 upload_unavailable` |
 | `GET /documents/{doc}/content` | — | `200` with the original file streamed as an attachment | `404`, `409 deletion_in_progress`, `503 file_unavailable` |
+| `POST /documents/{doc}/reprocess` | — | `202 Document` with `status=pending` and `Location: /documents/{doc}` | `404`, `409 document_not_failed`, `409 deletion_in_progress` |
 | `DELETE /documents/{doc}` | — | `204` after cleanup | `404`, `409 deletion_in_progress` when the parent base is being deleted, `503 deletion_incomplete` |
 
 ### Schemas and errors
@@ -150,6 +151,9 @@ exactly one base and derives its owner through that base.
    generated answer. Preserve conversation history, old quotes, and historic
    reference metadata independently of live rows. Mark unavailable sources
    and check access on reference resolution.
+7. Reprocessing is available to the owner of an active `failed` document.
+   The transition to `pending` clears the error and starts a fresh retry
+   cycle. Delivery tokens from previous cycles cannot claim or publish work.
 
 Verify the existing SeaweedFS service with a path-style S3 client before
 CORE-004. The recommended SDK and PDF parser are `boto3` and `pypdf`.

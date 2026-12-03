@@ -4,7 +4,7 @@ from typing import Annotated
 import httpx
 from pydantic import BaseModel, Field, ValidationError
 
-from app.core.config import Settings
+from app.core.config import MAX_EMBEDDING_CHUNK_BYTES, IsolatedTestSettings, Settings
 
 EMBEDDING_MODEL = "text-embedding-qwen3-embedding-0.6b"
 EMBEDDING_DIMENSIONS = 1024
@@ -46,7 +46,10 @@ class LocalAIClient:
     """Share one client across both adapters to serialize inference in a process."""
 
     def __init__(
-        self, settings: Settings, *, transport: httpx.AsyncBaseTransport | None = None
+        self,
+        settings: Settings | IsolatedTestSettings,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._base_url = settings.AI_BASE_URL
         self._transport = transport
@@ -80,6 +83,8 @@ class LocalEmbedder:
         self._client = client
 
     async def embed(self, text: str) -> list[float]:
+        if len(text.encode("utf-8")) > MAX_EMBEDDING_CHUNK_BYTES:
+            raise LocalAIError("Embedding input exceeds the context budget.")
         response = await self._client._post(
             "embeddings", {"model": EMBEDDING_MODEL, "input": text}, _EmbeddingResponse
         )

@@ -9,6 +9,10 @@ from sqlalchemy import URL
 
 UploadLimit = Annotated[int, Field(gt=0, le=2_147_483_647)]
 DEFAULT_MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+EMBEDDING_CONTEXT_TOKENS = 2048
+# Qwen uses byte-level BPE. Reserve context for runtime-added tokens.
+MAX_EMBEDDING_CHUNK_BYTES = EMBEDDING_CONTEXT_TOKENS - 64
+EmbeddingChunkBytes = Annotated[int, Field(ge=4, le=MAX_EMBEDDING_CHUNK_BYTES)]
 LocalAIBaseURL = Literal[
     "http://127.0.0.1:1235/v1",
     "http://host.docker.internal:1235/v1",
@@ -21,6 +25,7 @@ class Settings(BaseSettings):
     DEV_REDIS_PASSWORD: SecretStr | None = None
     AI_BASE_URL: LocalAIBaseURL = "http://127.0.0.1:1235/v1"
     MAX_UPLOAD_BYTES: UploadLimit = DEFAULT_MAX_UPLOAD_BYTES
+    EMBEDDING_CHUNK_BYTES: EmbeddingChunkBytes = 1536
     S3_ENDPOINT: str = "http://127.0.0.1:8333"
     S3_BUCKET: str = "documind-dev"
     S3_ACCESS_KEY_ID: str = "documind-dev"
@@ -43,7 +48,9 @@ TestSecret = Annotated[SecretStr, Field(min_length=32, max_length=64)]
 
 
 class IsolatedTestSettings(BaseSettings):
+    AI_BASE_URL: LocalAIBaseURL = "http://127.0.0.1:1235/v1"
     MAX_UPLOAD_BYTES: UploadLimit = DEFAULT_MAX_UPLOAD_BYTES
+    EMBEDDING_CHUNK_BYTES: EmbeddingChunkBytes = 1536
     TEST_POSTGRES_TARGET: Literal["127.0.0.1:5434/documind_test"]
     TEST_POSTGRES_PASSWORD: TestSecret
     TEST_REDIS_ENDPOINT: Literal["127.0.0.1:6380"]

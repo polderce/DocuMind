@@ -19,6 +19,7 @@ from app.core.http import (
 from app.deletion import delete_document
 from app.documents.download import DocumentDownload, close_body
 from app.documents.intake import read_upload
+from app.documents.processing import reprocess_document
 from app.documents.queries import owned_documents, require_owned_document
 from app.documents.storage import StorageError, get_storage
 from app.documents.uploads import persist_upload, upload_unavailable
@@ -83,6 +84,23 @@ async def read_document(
     document_id: UUID, user: CurrentUser, db: DatabaseSession
 ) -> DocumentResponse:
     return document_response(*await require_owned_document(db, user.id, document_id))
+
+
+@router.post(
+    "/{document_id}/reprocess",
+    status_code=202,
+    response_model=DocumentResponse,
+    responses={
+        202: {"headers": {"Location": {"schema": {"type": "string"}}}},
+        409: {"model": ErrorResponse},
+    },
+)
+async def retry_document(
+    document_id: UUID, response: Response, user: CurrentUser
+) -> DocumentResponse:
+    document = await reprocess_document(user.id, document_id)
+    response.headers["Location"] = f"/documents/{document.id}"
+    return document_response(document)
 
 
 @router.delete(
